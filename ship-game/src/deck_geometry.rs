@@ -5,7 +5,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sim::{
-    DRAFT_M, INNER_BOTTOM_M, LONGITUDINAL_CUT_M, SHIP_BEAM_M, SHIP_LENGTH_M, TRANSVERSE_CUTS_M,
+    point_on_deck, DRAFT_M, INNER_BOTTOM_M, LONGITUDINAL_CUT_M, SHIP_BEAM_M, SHIP_LENGTH_M,
+    TRANSVERSE_CUTS_M,
 };
 
 /// Caps + skirt walls for a simple XY polygon extruded along **local Z** (thickness centred on z = 0).
@@ -211,25 +212,86 @@ const WATERLINE_COLOR: [f32; 4] = [0.12, 0.45, 0.82, 1.0];
 /// Keel, tank top, and loaded waterline, as side stripes outside the widest beam.
 /// Viewer Z is the tank top. The keel is `INNER_BOTTOM_M` below that, and the
 /// waterline is the draught above the keel.
-/// A-60 bulkhead lines, drawn on the plan heavier than a cabin door.
-pub fn zone_cut_mesh() -> Option<Mesh> {
+/// A-60 bulkhead lines on the deck plate. Segments that leave the hull or cross an opening are omitted.
+pub fn zone_cut_mesh(deck: usize) -> Option<Mesh> {
     let mut mesh = BuiltMesh::default();
     let color = [0.45, 0.08, 0.06, 1.0];
     for cut in TRANSVERSE_CUTS_M {
-        push_box(
-            &mut mesh,
-            [cut - 0.18, 0.0, 0.02],
-            [cut + 0.18, SHIP_BEAM_M, 0.1],
-            color,
-        );
+        paint_cut(&mut mesh, deck, cut, true, 0.0, SHIP_BEAM_M, color);
     }
-    push_box(
+    paint_cut(
         &mut mesh,
-        [0.0, LONGITUDINAL_CUT_M - 0.18, 0.02],
-        [SHIP_LENGTH_M, LONGITUDINAL_CUT_M + 0.18, 0.1],
+        deck,
+        LONGITUDINAL_CUT_M,
+        false,
+        0.0,
+        SHIP_LENGTH_M,
         color,
     );
     mesh.into_mesh()
+}
+
+fn paint_cut(
+    mesh: &mut BuiltMesh,
+    deck: usize,
+    fixed: f32,
+    across: bool,
+    start: f32,
+    end: f32,
+    color: [f32; 4],
+) {
+    const STEP: f32 = 0.5;
+    const HALF: f32 = 0.18;
+    let mut cursor = start;
+    let mut run_start: Option<f32> = None;
+    while cursor <= end + 0.001 {
+        let point = if across {
+            Vec2::new(fixed, cursor)
+        } else {
+            Vec2::new(cursor, fixed)
+        };
+        match (point_on_deck(deck, point), run_start) {
+            (true, None) => run_start = Some(cursor),
+            (false, Some(from)) => {
+                push_cut(mesh, across, fixed, from, cursor - STEP, HALF, color);
+                run_start = None;
+            }
+            (true, Some(_)) | (false, None) => {}
+        }
+        cursor += STEP;
+    }
+    if let Some(from) = run_start {
+        push_cut(mesh, across, fixed, from, end, HALF, color);
+    }
+}
+
+fn push_cut(
+    mesh: &mut BuiltMesh,
+    across: bool,
+    fixed: f32,
+    from: f32,
+    to: f32,
+    half: f32,
+    color: [f32; 4],
+) {
+    if to - from < 0.2 {
+        return;
+    }
+    if across {
+        push_box(
+            mesh,
+            [fixed - half, from, 0.02],
+            [fixed + half, to, 0.1],
+            color,
+        );
+    } else {
+        push_box(
+            mesh,
+            [from, fixed - half, 0.02],
+            [to, fixed + half, 0.1],
+            color,
+        );
+    }
 }
 
 pub fn draft_marks_mesh() -> Option<Mesh> {
@@ -490,5 +552,29 @@ mod tests {
         assert!(points.iter().any(|point| (point[2] - water).abs() < 0.2));
         assert!(points.iter().any(|point| point[1] < 0.0));
         assert!(points.iter().any(|point| point[1] > SHIP_BEAM_M));
+    }
+
+    #[test]
+    fn zone_lines_stay_on_the_deck() {
+        let mesh = zone_cut_mesh(9).expect("cabin lines");
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        assert!(points.iter().any(|point| point[1] > 50.0));
+        assert!(
+            !points
+                .iter()
+                .any(|point| (point[0] - 170.827).abs() < 0.3 && (point[1] - 32.5).abs() < 2.0),
+            "a zone line crosses the park opening"
+        );
+        let water = zone_cut_mesh(0).expect("waterline lines");
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            water.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        assert!(points.iter().all(|point| point[1] > 8.0 && point[1] < 58.0));
     }
 }

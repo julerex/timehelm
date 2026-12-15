@@ -162,7 +162,7 @@ pub async fn load_world(pool: &PgPool) -> anyhow::Result<Option<World>> {
     .fetch_all(pool)
     .await?;
     let doors =
-        sqlx::query_as::<_, DoorRow>("SELECT id, from_room, to_room FROM doors ORDER BY id")
+        sqlx::query_as::<_, DoorRow>("SELECT id, from_room, to_room, class FROM doors ORDER BY id")
             .fetch_all(pool)
             .await?;
     let stations =
@@ -240,10 +240,11 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
         .await?;
     }
     for door in &stored.doors {
-        sqlx::query("INSERT INTO doors (id, from_room, to_room) VALUES ($1, $2, $3)")
+        sqlx::query("INSERT INTO doors (id, from_room, to_room, class) VALUES ($1, $2, $3, $4)")
             .bind(door.id)
             .bind(door.from_room)
             .bind(door.to_room)
+            .bind(&door.class)
             .execute(&mut *tx)
             .await?;
     }
@@ -374,6 +375,21 @@ struct DoorRow {
     id: i32,
     from_room: i32,
     to_room: i32,
+    class: String,
+}
+
+fn door_class_label(class: DoorClass) -> &'static str {
+    match class {
+        DoorClass::B => "B",
+        DoorClass::A60 => "A-60",
+    }
+}
+
+fn door_class_from_label(label: &str) -> DoorClass {
+    match label {
+        "A-60" => DoorClass::A60,
+        _ => DoorClass::B,
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -461,6 +477,7 @@ fn encode_world(world: &World) -> StoredWorld {
                 id: door.id as i32,
                 from_room: door.from_room as i32,
                 to_room: door.to_room as i32,
+                class: door_class_label(door.class).to_string(),
             })
             .collect(),
         stations: world
@@ -562,7 +579,7 @@ fn decode_world(stored: StoredWorld) -> anyhow::Result<World> {
                 id: door.id as u32,
                 from_room: door.from_room as u32,
                 to_room: door.to_room as u32,
-                class: DoorClass::B,
+                class: door_class_from_label(&door.class),
             })
             .collect(),
         stations: stored

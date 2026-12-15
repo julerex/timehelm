@@ -565,7 +565,7 @@ fn spawn_ship_once(
         for (mesh, z) in [
             bulkhead_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             door_frame_mesh(&rooms).map(|mesh| (mesh, floor_top)),
-            zone_cut_mesh().map(|mesh| (mesh, floor_top)),
+            zone_cut_mesh(deck).map(|mesh| (mesh, floor_top)),
             corridor_runner_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             deck_fitting_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             venue_mesh(&rooms).map(|mesh| (mesh, floor_top)),
