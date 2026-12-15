@@ -43,6 +43,13 @@ fn three_beams() {
     assert_eq!(beam_for_deck(0), WATERLINE_BEAM_M);
     assert_eq!(beam_for_deck(1), WATERLINE_BEAM_M);
     assert_eq!(beam_for_deck(12), SHIP_BEAM_M);
+    let upper = deck_hull_polygon_upper();
+    let upper_width = upper.iter().map(|point| point.y).fold(f32::MIN, f32::max)
+        - upper.iter().map(|point| point.y).fold(f32::MAX, f32::min);
+    assert!(
+        (upper_width - DECKHOUSE_BEAM_M).abs() < 0.05,
+        "cabin outline is {upper_width} m wide"
+    );
     for deck in 2..DECK_COUNT {
         if deck == 12 {
             continue;

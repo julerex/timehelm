@@ -72,9 +72,9 @@ fn full_outline(deck: usize) -> Vec<Vec2> {
     )
 }
 
-/// Outer boundary of a cabin deck. The park opening is a hole, not a bite out of this ring.
+/// Outer boundary of a cabin deck (deckhouse beam). The park opening is a hole, not a bite out of this ring.
 pub fn deck_hull_polygon_upper() -> Vec<Vec2> {
-    deck_hull_polygon()
+    full_outline(9)
 }
 
 /// Hull outlines for a deck index.
