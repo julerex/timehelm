@@ -25,6 +25,9 @@ const SHELL_BAND_M: f32 = 0.55;
 const CLEARANCE_M: f32 = 0.05;
 const OUTBOARD_M: f32 = SHELL_BAND_M + CLEARANCE_M;
 const MIN_EDGE_M: f32 = 4.0;
+/// Both ends must sit on the outline's outboard rail. The bow flare and the
+/// stern quarters leave that rail, so a mostly-forward edge is not a side.
+const RAIL_TOL_M: f32 = 0.05;
 /// Low enough that the bulkhead behind the pane still darkens the pixel.
 const GLASS_ALPHA: f32 = 0.42;
 
@@ -87,7 +90,9 @@ pub fn glass_cut_z(deck: usize) -> f32 {
     (deck as f32 + 1.0) * DECK_HEIGHT_M - 0.08
 }
 
-/// Port and starboard edges only. Bow, stern, edges under 4 m, and park-hole edges are dropped.
+/// Port and starboard rails only. Bow flare, stern quarters, edges under 4 m,
+/// and park-hole edges are dropped. A fine bow runs mostly along X, so the
+/// edge direction alone does not mark it as an end.
 pub fn balcony_spans(outline: &[Vec2]) -> Vec<Span> {
     if outline.len() < 2 {
         return Vec::new();
@@ -99,7 +104,7 @@ pub fn balcony_spans(outline: &[Vec2]) -> Vec<Span> {
         let b = outline[(index + 1) % outline.len()];
         let delta = b - a;
         let len = delta.length();
-        if len < MIN_EDGE_M || delta.y.abs() > delta.x.abs() || bounds_park(a, b) {
+        if len < MIN_EDGE_M || !on_outboard_rail(a, b, outline) || bounds_park(a, b) {
             continue;
         }
         let outward = if area < 0.0 {
@@ -157,6 +162,17 @@ pub fn sync_glass(
     material.eye.x = camera.translation.x;
     material.eye.y = camera.translation.y;
     material.eye.z = camera.translation.z;
+}
+
+fn on_outboard_rail(a: Vec2, b: Vec2, outline: &[Vec2]) -> bool {
+    let mut min_y = f32::MAX;
+    let mut max_y = f32::MIN;
+    for point in outline {
+        min_y = min_y.min(point.y);
+        max_y = max_y.max(point.y);
+    }
+    let on_rail = |point: Vec2, rail: f32| (point.y - rail).abs() <= RAIL_TOL_M;
+    (on_rail(a, min_y) && on_rail(b, min_y)) || (on_rail(a, max_y) && on_rail(b, max_y))
 }
 
 fn bounds_park(a: Vec2, b: Vec2) -> bool {
@@ -287,6 +303,22 @@ mod tests {
         let north = spans.iter().find(|span| span.start[1] > 20.0).unwrap();
         assert!(south.start[1] < -SHELL_BAND_M);
         assert!(north.start[1] > 40.0 + SHELL_BAND_M);
+    }
+
+    #[test]
+    fn balcony_spans_leave_the_bow_and_stern_open() {
+        let outline = sim::deck_hull_polygon();
+        let spans = balcony_spans(&outline);
+        assert_eq!(spans.len(), 2);
+        let tip_x = outline.iter().map(|point| point.x).fold(f32::MIN, f32::max);
+        let stern_x = outline.iter().map(|point| point.x).fold(f32::MAX, f32::min);
+        for span in &spans {
+            assert!((span.start[1] - span.end[1]).abs() < 1e-3);
+            let mid_x = (span.start[0] + span.end[0]) * 0.5;
+            assert!(mid_x < tip_x - 40.0, "the bow tip stays open");
+            assert!(mid_x > stern_x + 8.0, "the stern quarters stay open");
+            assert!((span.end[0] - span.start[0]).abs() > 200.0);
+        }
     }
 
     #[test]
