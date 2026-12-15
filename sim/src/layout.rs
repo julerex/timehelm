@@ -51,9 +51,11 @@ pub const DECK_NAMES: [&str; DECK_COUNT] = [
 
 /// Outboard faces pulled inside the 57.8 m deckhouse. The bridge is wider, so the
 /// same faces still clear its shell. Decks 0 and 1 compress these bands again.
+const BALCONY_DEPTH_M: f32 = 2.05;
+const INTERIOR_DEPTH_M: f32 = 3.7;
 const STBD_CABIN_Y0: f32 = 4.6;
-const STBD_CABIN_Y1: f32 = 9.0;
-const STBD_HALL_Y0: f32 = 9.0;
+const STBD_CABIN_Y1: f32 = STBD_CABIN_Y0 + BALCONY_DEPTH_M + INTERIOR_DEPTH_M;
+const STBD_HALL_Y0: f32 = STBD_CABIN_Y1;
 const STBD_HALL_Y1: f32 = 12.4;
 const IN_STBD_Y0: f32 = 12.4;
 const IN_STBD_Y1: f32 = 19.2;
@@ -62,9 +64,9 @@ const SPINE_Y1: f32 = 36.0;
 const IN_PORT_Y0: f32 = 45.8;
 const IN_PORT_Y1: f32 = 52.6;
 const PORT_HALL_Y0: f32 = 52.6;
-const PORT_HALL_Y1: f32 = 56.0;
-const PORT_CABIN_Y0: f32 = 56.0;
 const PORT_CABIN_Y1: f32 = 61.2;
+const PORT_CABIN_Y0: f32 = PORT_CABIN_Y1 - BALCONY_DEPTH_M - INTERIOR_DEPTH_M;
+const PORT_HALL_Y1: f32 = PORT_CABIN_Y0;
 
 const AFT_X0: f32 = 72.0;
 const AFT_X1: f32 = 82.0;
@@ -988,19 +990,33 @@ fn place_cabins(drafts: &mut Vec<Draft>, deck: u8) {
     match deck {
         3 | 4 | 8 | 9 | 10 | 11 | 12 | 13 => {
             place_heads(drafts, deck);
-            berth_row(drafts, deck, 40.0, 290.0, STBD_CABIN_Y0, STBD_CABIN_Y1);
-            berth_row(drafts, deck, 40.0, 290.0, PORT_CABIN_Y0, PORT_CABIN_Y1);
+            berth_row(drafts, deck, 40.0, 290.0, Band::StarboardShell);
+            berth_row(drafts, deck, 40.0, 290.0, Band::PortShell);
         }
         7 => {
             place_heads(drafts, deck);
-            berth_row(drafts, deck, 140.0, 290.0, STBD_CABIN_Y0, STBD_CABIN_Y1);
-            berth_row(drafts, deck, 140.0, 290.0, PORT_CABIN_Y0, PORT_CABIN_Y1);
+            berth_row(drafts, deck, 140.0, 290.0, Band::StarboardShell);
+            berth_row(drafts, deck, 140.0, 290.0, Band::PortShell);
         }
         _ => {}
     }
     if matches!(deck, 8..=13) {
-        berth_row(drafts, deck, 40.0, 290.0, IN_STBD_Y0, IN_STBD_Y1);
-        berth_row(drafts, deck, 40.0, 290.0, IN_PORT_Y0, IN_PORT_Y1);
+        berth_row(drafts, deck, 40.0, 290.0, Band::StarboardPark);
+        berth_row(drafts, deck, 40.0, 290.0, Band::PortPark);
+    }
+    if matches!(deck, 15..=17) {
+        let _ = try_add(
+            drafts,
+            room(
+                deck,
+                RoomKind::Berth,
+                "Suite",
+                SUITE_X0,
+                12.4,
+                SUITE_X1,
+                20.0,
+            ),
+        );
     }
     if matches!(deck, 15 | 16) {
         for x0 in [276.0, 290.0] {
@@ -1075,14 +1091,110 @@ fn place_heads(drafts: &mut Vec<Draft>, deck: u8) {
     }
 }
 
-fn berth_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, y0: f32, y1: f32) {
+const INTERIOR_M2: f32 = 18.9;
+const BALCONY_M2: f32 = 4.6;
+const PARK_BERTH_M2: f32 = 17.4;
+const PARK_DEPTH_M: f32 = 4.35;
+const SUITE_X0: f32 = 249.0;
+const SUITE_X1: f32 = 257.0;
+
+#[derive(Clone, Copy)]
+enum Band {
+    StarboardShell,
+    PortShell,
+    StarboardPark,
+    PortPark,
+}
+
+fn berth_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, band: Band) {
+    match band {
+        Band::StarboardShell => shell_berths(drafts, deck, x0, x1, true),
+        Band::PortShell => shell_berths(drafts, deck, x0, x1, false),
+        Band::StarboardPark => {
+            park_berths(drafts, deck, x0, x1, IN_STBD_Y0, IN_STBD_Y0 + PARK_DEPTH_M)
+        }
+        Band::PortPark => park_berths(drafts, deck, x0, x1, IN_PORT_Y1 - PARK_DEPTH_M, IN_PORT_Y1),
+    }
+}
+
+fn shell_berths(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
+    let interior_w = INTERIOR_M2 / INTERIOR_DEPTH_M;
+    let balcony_w = BALCONY_M2 / BALCONY_DEPTH_M;
+    // Wider than the 0.8 m edge-touch, so a cabin opens on the alley only.
+    let step = interior_w + 1.25;
     let mut x = x0;
-    while x + CABIN_W <= x1 {
+    while x + interior_w <= x1 {
+        if let Some(jump) = past_head(x, x + interior_w) {
+            x = jump;
+            continue;
+        }
+        let (room_y0, room_y1, balcony_y0, balcony_y1) = if starboard {
+            (
+                STBD_CABIN_Y1 - INTERIOR_DEPTH_M,
+                STBD_CABIN_Y1,
+                STBD_CABIN_Y0,
+                STBD_CABIN_Y0 + BALCONY_DEPTH_M,
+            )
+        } else {
+            (
+                PORT_CABIN_Y0,
+                PORT_CABIN_Y0 + INTERIOR_DEPTH_M,
+                PORT_CABIN_Y1 - BALCONY_DEPTH_M,
+                PORT_CABIN_Y1,
+            )
+        };
         let _ = try_add(
             drafts,
-            room(deck, RoomKind::Berth, "", x, y0, x + CABIN_W, y1),
+            room(
+                deck,
+                RoomKind::Berth,
+                "Cabin",
+                x,
+                room_y0,
+                x + interior_w,
+                room_y1,
+            ),
         );
-        x += CABIN_STEP;
+        let _ = try_add(
+            drafts,
+            room(
+                deck,
+                RoomKind::Corridor,
+                "Balcony",
+                x,
+                balcony_y0,
+                x + balcony_w,
+                balcony_y1,
+            ),
+        );
+        x += step;
+    }
+}
+
+/// Next x clear of a head, when `[x0, x1]` would share an edge with one.
+fn past_head(x0: f32, x1: f32) -> Option<f32> {
+    const CLEAR: f32 = 0.85;
+    let mut jump = None;
+    for head in [40.0 + CABIN_STEP, 40.0 + CABIN_STEP * 34.0] {
+        let head_end = head + CABIN_W;
+        if x1 > head - CLEAR && x0 < head_end + CLEAR {
+            let next = head_end + CLEAR;
+            jump = Some(jump.map_or(next, |current: f32| current.max(next)));
+        }
+    }
+    jump
+}
+
+fn park_berths(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, y0: f32, y1: f32) {
+    let width = PARK_BERTH_M2 / PARK_DEPTH_M;
+    let step = width + 1.25;
+    let mut x = x0;
+    while x + width <= x1 {
+        let _ = try_add(
+            drafts,
+            room(deck, RoomKind::Berth, "Park cabin", x, y0, x + width, y1),
+        );
+        x += step;
     }
 }
 
