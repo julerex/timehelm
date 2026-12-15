@@ -8,6 +8,7 @@ struct ShipClipMaterial {
     lamps: array<vec4<f32>, 8>,
     beacon: vec4<f32>,
     fog: vec4<f32>,
+    plan_size: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
@@ -21,6 +22,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let _lamps = material.lamps[0];
     let _beacon = material.beacon;
     let _fog = material.fog;
+    let _plan_size = material.plan_size;
     var out: FragmentOutput;
     return out;
 }

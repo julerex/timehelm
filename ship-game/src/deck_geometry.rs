@@ -1,6 +1,7 @@
 //! Extruded room floors and the deck-plan texture sampled by the clip shader.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -115,31 +116,53 @@ pub fn extruded_polygon_deck_mesh(
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// Low-frequency deck “plan” tint sampled in [`super::ShipClipMaterial`] (multiplies vertex colour).
+/// Deck paint sampled in world space. One texel is [`DECK_TEXEL_M`] metres.
+/// A light/dark pair is 8 texels, 0.08 m, under the 0.4 m plank cap.
+pub const DECK_TEXEL_M: f32 = 0.01;
+const DECK_TEXTURE_SIZE: u32 = 512;
+
+/// Weight of the deck paint. 0 on walls (`normal_z` below 0.45), 1 on floors (above 0.85).
+/// The clip shader uses the same thresholds. This function locks them for tests.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the clip shader applies this weight; tests lock the thresholds"
+    )
+)]
+pub fn deck_pattern_weight(normal_z: f32) -> f32 {
+    const WALL: f32 = 0.45;
+    const FLOOR: f32 = 0.85;
+    if normal_z <= WALL {
+        0.0
+    } else if normal_z >= FLOOR {
+        1.0
+    } else {
+        (normal_z - WALL) / (FLOOR - WALL)
+    }
+}
+
+/// Fine deck planks. The sampler is linear so the seams filter; crew glTFs stay on the default nearest sampler.
 pub fn procedural_deck_plan_texture_image() -> Image {
-    let w = 160u32;
-    let h = 160u32;
+    let w = DECK_TEXTURE_SIZE;
+    let h = DECK_TEXTURE_SIZE;
     let mut rgba = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
         for x in 0..w {
-            let stripe_x = (x / 10) % 2 == 0;
-            let stripe_y = (y / 12) % 2 == 0;
-            let hull_ring = x.min(w - 1 - x) < 12 || y.min(h - 1 - y) < 12;
-            let base = if stripe_x ^ stripe_y {
-                [235u8, 228, 218, 255]
+            let plank = (x / 4) % 2 == 0;
+            let seam = x % 4 == 0 || y % 24 == 0;
+            let tint = if seam {
+                [168u8, 160, 148, 255]
+            } else if plank {
+                [228, 220, 206, 255]
             } else {
-                [210, 205, 196, 255]
-            };
-            let tint = if hull_ring {
-                [200u8, 175, 155, 255]
-            } else {
-                base
+                [206, 196, 180, 255]
             };
             let i = ((y * w + x) * 4) as usize;
             rgba[i..i + 4].copy_from_slice(&tint);
         }
     }
-    Image::new_fill(
+    let mut image = Image::new_fill(
         Extent3d {
             width: w,
             height: h,
@@ -149,7 +172,20 @@ pub fn procedural_deck_plan_texture_image() -> Image {
         &rgba,
         TextureFormat::Rgba8UnormSrgb,
         RenderAssetUsages::default(),
-    )
+    );
+    image.sampler = ImageSampler::Descriptor({
+        let mut descriptor = ImageSamplerDescriptor::linear();
+        descriptor.address_mode_u = ImageAddressMode::Repeat;
+        descriptor.address_mode_v = ImageAddressMode::Repeat;
+        descriptor
+    });
+    image
+}
+
+/// `.xy` is the hull in metres. `.zw` is the paint tile, so a plank stays under 0.4 m.
+pub fn deck_plan_size(length_m: f32, beam_m: f32) -> Vec4 {
+    let tile = DECK_TEXTURE_SIZE as f32 * DECK_TEXEL_M;
+    Vec4::new(length_m, beam_m, tile, tile)
 }
 
 const HULL_PLATE_COLOR: [f32; 4] = [0.56, 0.63, 0.70, 1.0];
@@ -519,7 +555,44 @@ fn mesh_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::image::{ImageFilterMode, ImageSampler};
     use sim::deck_hull;
+
+    #[test]
+    fn deck_texture_is_fine_and_linear() {
+        let image = procedural_deck_plan_texture_image();
+        assert_eq!(image.width(), 512);
+        assert_eq!(image.height(), 512);
+        let ImageSampler::Descriptor(descriptor) = &image.sampler else {
+            panic!("deck paint should set its own sampler");
+        };
+        assert_eq!(descriptor.mag_filter, ImageFilterMode::Linear);
+        assert_eq!(descriptor.min_filter, ImageFilterMode::Linear);
+        let bytes = image.data.as_deref().expect("deck paint bytes");
+        let row = 1u32;
+        let brightness = |x: u32| {
+            let i = ((row * image.width() + x) * 4) as usize;
+            u32::from(bytes[i]) + u32::from(bytes[i + 1]) + u32::from(bytes[i + 2])
+        };
+        let changes = (1..image.width())
+            .filter(|x| brightness(*x) != brightness(x - 1))
+            .count();
+        assert!(
+            changes > 8,
+            "one row should change brightness more than 8 times, got {changes}"
+        );
+        let pair_m = DECK_TEXEL_M * 8.0;
+        assert!(
+            pair_m < 0.4,
+            "plank pair {pair_m} m should stay under 0.4 m"
+        );
+    }
+
+    #[test]
+    fn deck_pattern_weight_skips_walls() {
+        assert_eq!(deck_pattern_weight(0.2), 0.0);
+        assert_eq!(deck_pattern_weight(0.95), 1.0);
+    }
 
     fn ring(poly: &[bevy::math::Vec2]) -> Vec<[f32; 2]> {
         poly.iter().map(|point| [point.x, point.y]).collect()

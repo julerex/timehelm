@@ -13,6 +13,8 @@ struct ShipClipMaterial {
     beacon: vec4<f32>,
     // xyz is the horizon colour from sky_rgba(0), in linear space. w is fog density.
     fog: vec4<f32>,
+    // xy is the hull in metres. zw is the deck-paint tile in metres.
+    plan_size: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
@@ -49,6 +51,17 @@ fn beacon_gain(world_pos: vec3<f32>) -> f32 {
     return 1.0 / (1.0 + q * q * q);
 }
 
+// Same thresholds as `deck_pattern_weight` in deck_geometry.rs.
+fn deck_pattern_weight(normal_z: f32) -> f32 {
+    if (normal_z <= 0.45) {
+        return 0.0;
+    }
+    if (normal_z >= 0.85) {
+        return 1.0;
+    }
+    return (normal_z - 0.45) / 0.40;
+}
+
 fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
     let n = safe_normalize(world_normal);
     let to_sun = safe_normalize(material.sun.xyz);
@@ -79,17 +92,18 @@ fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) ->
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let alpha = select(1.0, material.clip_data.y, in.world_position.z > material.clip_data.x);
-    let uv = vec2<f32>(
-        in.world_position.x / 60.0 + 0.5,
-        in.world_position.y / 318.0 + 0.5,
-    );
+    // Hull size in xy, paint tile in zw. Dividing by the hull and multiplying by hull/tile
+    // repeats the planks in world metres.
+    let uv = in.world_position.xy / material.plan_size.xy * (material.plan_size.xy / material.plan_size.zw);
     let pat = textureSample(deck_tex, deck_samp, uv).rgb;
+    let weight = deck_pattern_weight(in.world_normal.z);
 #ifdef VERTEX_COLORS
-    let albedo = in.color.rgb * pat;
+    let flat = in.color.rgb;
     let opacity = in.color.a * alpha;
 #else
-    let albedo = pat;
+    let flat = vec3<f32>(1.0, 1.0, 1.0);
     let opacity = alpha;
 #endif
+    let albedo = mix(flat, flat * pat, weight);
     return vec4<f32>(daylight(albedo, in.world_position.xyz, in.world_normal), opacity);
 }
