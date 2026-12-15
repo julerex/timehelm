@@ -468,10 +468,11 @@ fn public_voids() {
     let park = glam::Vec2::new((PARK_X0 + PARK_X1) * 0.5, (PARK_Y0 + PARK_Y1) * 0.5);
     assert!(point_on_deck(14, park));
     let openings = [
-        (14_usize, glam::Vec2::new(45.0, 44.0)),
-        (7, glam::Vec2::new(94.0, 44.0)),
-        (16, glam::Vec2::new(152.0, 23.0)),
-        (15, glam::Vec2::new(110.0, 23.0)),
+        (14_usize, glam::Vec2::new(47.0, 32.0)),
+        (7, glam::Vec2::new(94.0, 33.0)),
+        (16, glam::Vec2::new(152.0, 19.0)),
+        (15, glam::Vec2::new(110.0, 17.0)),
+        (19, glam::Vec2::new(92.0, 27.0)),
     ];
     for (deck, point) in openings {
         assert!(

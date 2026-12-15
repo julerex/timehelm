@@ -13,6 +13,7 @@ use sim::{
 /// `length_m` / `beam_m` scale UVs for polygon vertices (`x` along ship, `y` across beam).
 pub fn extruded_polygon_deck_mesh(
     poly: &[Vec2],
+    holes: &[Vec<Vec2>],
     thickness_m: f32,
     length_m: f32,
     beam_m: f32,
@@ -28,8 +29,20 @@ pub fn extruded_polygon_deck_mesh(
         );
     }
 
-    let flat: Vec<f64> = poly.iter().flat_map(|p| [p.x as f64, p.y as f64]).collect();
-    let Ok(idx_top) = earcutr::earcut(&flat, &[], 2) else {
+    let mut verts: Vec<Vec2> = poly.to_vec();
+    let mut hole_starts = Vec::new();
+    for hole in holes {
+        if hole.len() < 3 {
+            continue;
+        }
+        hole_starts.push(verts.len());
+        verts.extend_from_slice(hole);
+    }
+    let flat: Vec<f64> = verts
+        .iter()
+        .flat_map(|p| [p.x as f64, p.y as f64])
+        .collect();
+    let Ok(idx_top) = earcutr::earcut(&flat, &hole_starts, 2) else {
         return Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -42,14 +55,14 @@ pub fn extruded_polygon_deck_mesh(
     let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
     let mut colors = Vec::<[f32; 4]>::new();
 
-    for p in poly {
+    for p in &verts {
         positions.push([p.x, p.y, half_z]);
         normals.push([0.0, 0.0, 1.0]);
         uvs.push(uv_xy(p.x, p.y));
         colors.push(white);
     }
     let bot_base = positions.len() as u32;
-    for p in poly {
+    for p in &verts {
         positions.push([p.x, p.y, -half_z]);
         normals.push([0.0, 0.0, -1.0]);
         uvs.push(uv_xy(p.x, p.y));

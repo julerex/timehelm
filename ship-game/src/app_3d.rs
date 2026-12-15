@@ -1227,6 +1227,21 @@ fn spawn_layer(
     ));
 }
 
+fn floor_openings(deck: usize, polygon: &[Vec2]) -> Vec<Vec<Vec2>> {
+    deck_hull(deck)
+        .holes
+        .into_iter()
+        .filter(|hole| {
+            let count = hole.len() as f32;
+            let center = Vec2::new(
+                hole.iter().map(|point| point.x).sum::<f32>() / count,
+                hole.iter().map(|point| point.y).sum::<f32>() / count,
+            );
+            point_in_polygon(center, polygon)
+        })
+        .collect()
+}
+
 fn deck_floor_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
     let mut parts = Vec::new();
     for room in rooms {
@@ -1236,7 +1251,13 @@ fn deck_floor_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
             .map(|point| Vec2::new(point[0], point[1]))
             .collect();
         let mesh = tint_mesh(
-            extruded_polygon_deck_mesh(&polygon, FLOOR_THICKNESS_M, SHIP_LENGTH_M, SHIP_BEAM_M),
+            extruded_polygon_deck_mesh(
+                &polygon,
+                &floor_openings(room.deck as usize, &polygon),
+                FLOOR_THICKNESS_M,
+                SHIP_LENGTH_M,
+                SHIP_BEAM_M,
+            ),
             room.kind.color_rgba(),
         );
         parts.push(mesh);

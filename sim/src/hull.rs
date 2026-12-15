@@ -153,7 +153,7 @@ pub fn deck_hull(deck: usize) -> DeckHull {
         },
         7 => DeckHull {
             outlines: vec![full_outline(deck)],
-            holes: vec![rect(88.0, 40.0, 100.0, 48.0)],
+            holes: vec![rect(88.0, 20.0, 100.0, 46.0)],
         },
         9..=13 => DeckHull {
             outlines: vec![full_outline(deck)],
@@ -161,15 +161,21 @@ pub fn deck_hull(deck: usize) -> DeckHull {
         },
         14 => DeckHull {
             outlines: vec![aquadome_outline()],
-            holes: vec![rect(40.0, 40.0, 50.0, 48.0)],
+            holes: vec![rect(42.0, 18.0, 52.0, 46.0)],
         },
         15 => DeckHull {
             outlines: vec![stepped(deck, 16.0, 350.0, 3.0, 62.0, 46.0, 14.0)],
-            holes: vec![rect(100.0, 21.5, 120.0, 24.5)],
+            holes: vec![
+                rect(96.0, 15.0, 128.0, 20.0),
+                rect(138.0, 15.0, 170.0, 20.0),
+            ],
         },
         16 => DeckHull {
             outlines: vec![stepped(deck, 16.0, 350.0, 3.0, 62.0, 46.0, 14.0)],
-            holes: vec![rect(146.0, 21.5, 158.0, 24.5)],
+            holes: vec![
+                rect(146.0, 16.5, 158.0, 22.0),
+                rect(168.0, 16.5, 178.0, 22.0),
+            ],
         },
         17 | 18 => DeckHull {
             outlines: vec![
@@ -180,7 +186,11 @@ pub fn deck_hull(deck: usize) -> DeckHull {
         },
         19 => DeckHull {
             outlines: vec![stepped(deck, 18.0, 132.0, 12.0, 54.0, 12.0, 12.0)],
-            holes: vec![rect(36.0, 24.0, 44.0, 30.0), rect(104.0, 24.0, 108.0, 30.0)],
+            holes: vec![
+                rect(36.0, 22.5, 60.0, 27.5),
+                rect(86.0, 24.5, 98.0, 29.5),
+                rect(106.0, 22.5, 114.0, 27.5),
+            ],
         },
         _ => DeckHull {
             outlines: vec![full_outline(deck)],
