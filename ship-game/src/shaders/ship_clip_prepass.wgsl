@@ -7,6 +7,7 @@ struct ShipClipMaterial {
     eye: vec4<f32>,
     lamps: array<vec4<f32>, 8>,
     beacon: vec4<f32>,
+    fog: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
@@ -19,6 +20,7 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let _pat = textureSample(deck_tex, deck_samp, vec2<f32>(0.5, 0.5)).rgb;
     let _lamps = material.lamps[0];
     let _beacon = material.beacon;
+    let _fog = material.fog;
     var out: FragmentOutput;
     return out;
 }
