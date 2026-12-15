@@ -22,7 +22,7 @@ use crate::cores::{
     FWD_STAIR,
 };
 use crate::geom::{rect_polygon, shared_edge_span};
-use crate::hull::{rect_on_deck, SHIP_BEAM_M, WATERLINE_BEAM_M};
+use crate::hull::{rect_on_deck, DECKHOUSE_BEAM_M, SHIP_BEAM_M, WATERLINE_BEAM_M};
 use crate::kinds::RoomKind;
 use crate::recipes::RecipeId;
 use crate::world::{Deck, Door, DoorClass, Room, Station};
@@ -82,6 +82,35 @@ const HALL_X1: f32 = 292.0;
 
 const CABIN_W: f32 = 4.4;
 const CABIN_STEP: f32 = 5.6;
+
+/// A lifeboat bay. `y` is the davit, on the deckhouse shell.
+#[derive(Clone, Copy, Debug)]
+pub struct LifeboatBay {
+    pub deck: u8,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// Seventeen bays on deck index 6 (Icon deck 6), davits on the shell.
+pub fn lifeboat_bays() -> Vec<LifeboatBay> {
+    let shell = (SHIP_BEAM_M - DECKHOUSE_BEAM_M) * 0.5;
+    let mut bays = Vec::with_capacity(17);
+    for index in 0..9 {
+        bays.push(LifeboatBay {
+            deck: 6,
+            x: 80.0 + index as f32 * 18.0,
+            y: shell,
+        });
+    }
+    for index in 0..8 {
+        bays.push(LifeboatBay {
+            deck: 6,
+            x: 88.0 + index as f32 * 18.0,
+            y: shell + DECKHOUSE_BEAM_M,
+        });
+    }
+    bays
+}
 
 #[derive(Clone, Copy)]
 struct Draft {

@@ -33,7 +33,7 @@ const SLIDE_A: [f32; 4] = [0.15, 0.72, 0.82, 1.0];
 const SLIDE_B: [f32; 4] = [0.90, 0.78, 0.12, 1.0];
 const SLIDE_C: [f32; 4] = [0.82, 0.22, 0.28, 1.0];
 
-/// Icon deck 7 (sim index 6). The boats hang outboard of the Surfside topsides.
+/// Icon deck 6, the Royal Promenade (sim index 6). Davits sit on that shell.
 pub const LIFEBOAT_DECK: usize = 6;
 
 pub fn venue_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
@@ -390,24 +390,26 @@ fn slides(parts: &mut Parts, rect: [f32; 4]) {
 }
 
 fn lifeboats(parts: &mut Parts) {
-    for side in [0.0_f32, 1.0] {
-        let y = if side == 0.0 { -2.6 } else { 67.6 };
-        let davit_y = if side == 0.0 { -0.7 } else { 65.7 };
-        for index in 0..8 {
-            let x = 100.0 + index as f32 * 20.0;
-            block(parts, [x, y], [9.2, 3.1], 0.35, 1.45, BOAT);
-            block(parts, [x - 0.4, y], [3.4, 2.2], 1.45, 2.15, BOAT_CABIN);
-            block(parts, [x - 3.6, davit_y], [0.28, 0.28], 0.0, 2.3, DAVIT);
-            block(parts, [x + 3.6, davit_y], [0.28, 0.28], 0.0, 2.3, DAVIT);
-            block(
-                parts,
-                [x, (y + davit_y) * 0.5],
-                [0.2, (y - davit_y).abs()],
-                2.05,
-                2.25,
-                DAVIT,
-            );
-        }
+    for bay in sim::lifeboat_bays() {
+        let inward = if bay.y < sim::SHIP_BEAM_M * 0.5 {
+            1.0
+        } else {
+            -1.0
+        };
+        let y = bay.y + inward * 1.55;
+        let davit_y = bay.y + inward * 0.35;
+        block(parts, [bay.x, y], [9.2, 3.1], 0.35, 1.45, BOAT);
+        block(parts, [bay.x - 0.4, y], [3.4, 2.2], 1.45, 2.15, BOAT_CABIN);
+        block(parts, [bay.x - 3.6, davit_y], [0.28, 0.28], 0.0, 2.3, DAVIT);
+        block(parts, [bay.x + 3.6, davit_y], [0.28, 0.28], 0.0, 2.3, DAVIT);
+        block(
+            parts,
+            [bay.x, (y + davit_y) * 0.5],
+            [0.2, (y - davit_y).abs()],
+            2.05,
+            2.25,
+            DAVIT,
+        );
     }
 }
 
@@ -544,6 +546,22 @@ mod tests {
         vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
     }
 
+    fn count_color(mesh: &Mesh, color: [f32; 4]) -> usize {
+        let Some(VertexAttributeValues::Float32x4(values)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            return 0;
+        };
+        values
+            .iter()
+            .filter(|value| {
+                value
+                    .iter()
+                    .zip(color)
+                    .all(|(got, want)| (got - want).abs() < 1e-5)
+            })
+            .count()
+    }
+
     fn has_color(mesh: &Mesh, color: [f32; 4]) -> bool {
         let Some(VertexAttributeValues::Float32x4(values)) = mesh.attribute(Mesh::ATTRIBUTE_COLOR)
         else {
@@ -604,8 +622,12 @@ mod tests {
         let boat_points = positions(&boats);
         assert!(boat_points
             .iter()
-            .any(|point| point[1] < 0.0 && point[2] > 1.0));
-        assert!(boat_points.iter().any(|point| point[1] > 65.0));
+            .all(|point| point[1] > 0.0 && point[1] < 65.8));
+        assert!(boat_points
+            .iter()
+            .any(|point| point[1] < 8.0 && point[2] > 1.0));
+        assert!(boat_points.iter().any(|point| point[1] > 58.0));
+        assert_eq!(count_color(&boats, BOAT) / 24, 17);
         let grove_canopy: Vec<_> = points
             .iter()
             .filter(|point| {

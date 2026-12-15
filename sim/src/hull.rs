@@ -92,31 +92,40 @@ fn full_outline(deck: usize) -> Vec<Vec2> {
     if deck == 0 {
         notch_shore_connection(&mut ring);
     }
+    if deck == GANGWAY_DECK {
+        notch_starboard(&mut ring, GANGWAY_X0, GANGWAY_X1, 2.4);
+    }
     ring
 }
 
+/// One embarkation opening, deck index 2, starboard shell.
+pub const GANGWAY_DECK: usize = 2;
+pub const GANGWAY_X0: f32 = 70.0;
+pub const GANGWAY_X1: f32 = 82.0;
+
 /// Starboard bite on the machinery shell for the shore power cable.
 fn notch_shore_connection(points: &mut Vec<Vec2>) {
-    const X0: f32 = 50.0;
-    const X1: f32 = 62.0;
-    const DEPTH: f32 = 2.4;
+    notch_starboard(points, 50.0, 62.0, 2.4);
+}
+
+fn notch_starboard(points: &mut Vec<Vec2>, x0: f32, x1: f32, depth: f32) {
     let count = points.len();
     for index in 0..count {
         let start = points[index];
         let end = points[(index + 1) % count];
         let straight = (start.y - end.y).abs() < 0.05 && start.y < 20.0;
-        let covers = start.x.min(end.x) <= X0 && start.x.max(end.x) >= X1;
+        let covers = start.x.min(end.x) <= x0 && start.x.max(end.x) >= x1;
         if !straight || !covers {
             continue;
         }
         let y = start.y;
-        let (fore, aft) = if start.x > end.x { (X1, X0) } else { (X0, X1) };
+        let (fore, aft) = if start.x > end.x { (x1, x0) } else { (x0, x1) };
         points.splice(
             index + 1..index + 1,
             [
                 Vec2::new(fore, y),
-                Vec2::new(fore, y + DEPTH),
-                Vec2::new(aft, y + DEPTH),
+                Vec2::new(fore, y + depth),
+                Vec2::new(aft, y + depth),
                 Vec2::new(aft, y),
             ],
         );
