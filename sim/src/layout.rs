@@ -338,6 +338,8 @@ fn place_program(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
 }
 
 fn machinery(drafts: &mut Vec<Draft>) -> Result<(), String> {
+    // The old hall was x 90–160, y 12.4–26. Six engines fill it. A short
+    // remainder keeps the hall name. Cuts at 113.3 and 139.2 stay in the gaps.
     must(
         drafts,
         room(
@@ -345,11 +347,19 @@ fn machinery(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Engineering,
             "Gas generator hall",
             90.0,
-            12.4,
-            160.0,
-            26.0,
+            12.6,
+            92.4,
+            25.8,
         ),
     )?;
+    for (x0, x1) in [(93.0, 110.0), (116.0, 136.0), (142.0, 158.0)] {
+        for (y0, y1) in [(12.6, 18.8), (19.2, 25.8)] {
+            must(
+                drafts,
+                room(0, RoomKind::Engineering, "Engine", x0, y0, x1, y1),
+            )?;
+        }
+    }
     must(
         drafts,
         room(
@@ -362,18 +372,76 @@ fn machinery(drafts: &mut Vec<Draft>) -> Result<(), String> {
             26.0,
         ),
     )?;
+    // Two 27 m tanks, 8 m across, on the machinery deck and the deck above
+    // so each tank is taller than one 3 m deck. The gas plant stays scenery.
+    for (deck, y0, y1) in [
+        (0, 36.0, 44.0),
+        (0, 44.0, 52.0),
+        (1, 36.0, 44.0),
+        (1, 44.0, 52.0),
+    ] {
+        must(
+            drafts,
+            room(deck, RoomKind::FuelStore, "LNG tank", 84.0, y0, 111.0, y1),
+        )?;
+    }
     must(
         drafts,
         room(
             0,
             RoomKind::FuelStore,
             "Gas plant space",
-            90.0,
+            112.0,
             36.0,
             155.0,
             52.6,
         ),
-    )
+    )?;
+    for (y0, y1) in [(27.2, 30.2), (30.8, 33.8), (34.4, 37.4)] {
+        must(
+            drafts,
+            room(0, RoomKind::Engineering, "Pod", 2.0, y0, 8.0, y1),
+        )?;
+    }
+    must(
+        drafts,
+        room(
+            0,
+            RoomKind::Corridor,
+            "Aft machinery passage",
+            8.0,
+            27.2,
+            36.0,
+            36.0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            0,
+            RoomKind::Corridor,
+            "Bow thruster passage",
+            292.0,
+            31.4,
+            306.0,
+            34.4,
+        ),
+    )?;
+    for x0 in [306.0, 311.4, 316.8, 322.2, 327.6] {
+        must(
+            drafts,
+            room(
+                0,
+                RoomKind::Engineering,
+                "Thruster",
+                x0,
+                31.4,
+                x0 + 5.0,
+                34.4,
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 fn utility(drafts: &mut Vec<Draft>) -> Result<(), String> {
@@ -415,7 +483,15 @@ fn utility(drafts: &mut Vec<Draft>) -> Result<(), String> {
     )?;
     must(
         drafts,
-        room(1, RoomKind::Recycling, "Recycling", 90.0, 36.0, 140.0, 52.6),
+        room(
+            1,
+            RoomKind::Recycling,
+            "Recycling",
+            112.0,
+            36.0,
+            140.0,
+            52.6,
+        ),
     )?;
     must(
         drafts,
