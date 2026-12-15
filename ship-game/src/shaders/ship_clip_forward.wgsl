@@ -9,6 +9,8 @@ struct ShipClipMaterial {
     // Eight lamps. xyz is the position in metres, w is the radius. w <= 0 is unused.
     // Same count as LAMP_LIMIT in lamps.rs.
     lamps: array<vec4<f32>, 8>,
+    // Target beacon. xyz is the position in metres, w is the radius. w <= 0 is off.
+    beacon: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
@@ -36,6 +38,15 @@ fn lamp_gain(world_pos: vec3<f32>) -> f32 {
     return gain;
 }
 
+fn beacon_gain(world_pos: vec3<f32>) -> f32 {
+    let beacon = material.beacon;
+    if (beacon.w <= 0.0) {
+        return 0.0;
+    }
+    let q = length(world_pos - beacon.xyz) / beacon.w;
+    return 1.0 / (1.0 + q * q * q);
+}
+
 fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
     let n = safe_normalize(world_normal);
     let to_sun = safe_normalize(material.sun.xyz);
@@ -57,6 +68,7 @@ fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) ->
     let gloss = pow(clamp(dot(n, half_dir), 0.0, 1.0), mix(16.0, 72.0, vertical));
     color = color + sun_rgb * gloss * vertical * material.eye.w;
     color = color + albedo * vec3<f32>(1.0, 0.78, 0.45) * lamp_gain(world_pos);
+    color = color + vec3<f32>(3.2, 0.05, 0.02) * beacon_gain(world_pos);
     return color;
 }
 

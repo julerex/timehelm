@@ -16,6 +16,9 @@ function isGameKey(code) {
         code === 'KeyE' ||
         code === 'KeyR' ||
         code === 'KeyF' ||
+        code === 'KeyC' ||
+        code === 'KeyV' ||
+        code === 'KeyT' ||
         code === 'KeyZ' ||
         code === 'KeyX'
     );

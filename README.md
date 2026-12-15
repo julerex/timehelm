@@ -37,10 +37,12 @@ make run-ship-native
 
 | Action | Binding |
 | --- | --- |
-| Pan | W Q S D |
-| Orbit | A / E, or right-drag |
-| Lift | R / F |
+| Pan | W A S D |
+| Orbit | Q / E, or right-drag |
+| Pitch | R / F |
+| Lift | C / V |
 | Dolly | Z / X, or the scroll wheel |
+| Beacon | T |
 | Pan with the mouse | Middle-drag |
 | Deck | Page Up / Page Down |
 | Plan | P |
@@ -48,7 +50,7 @@ make run-ship-native
 
 Interaction is listed in the keymap and is not available to viewers.
 
-Page Up and Page Down change which deck is cut away. They leave the camera at the same height above the sea. Keyboard pan moves at 100 m/s.
+Page Up and Page Down change which deck is cut away. They leave the camera at the same height above the sea. Keyboard pan moves at 100 m/s. R raises the camera's pitch and F lowers it. C raises the camera and V lowers it. T flashes a red beacon at the camera target for two seconds.
 
 The top bar shows the simulation clock in UTC, the deck, crew count, food and water in days, and power for the current minute. P switches to a top-down plan of the current deck, where berths show a bed and heads show a toilet and a shower. Hover a room for its name, stocks, and who is inside.
 

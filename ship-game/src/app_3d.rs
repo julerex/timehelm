@@ -37,7 +37,15 @@ use sim::{
 const CAMERA_PAN_SPEED_M_S: f32 = 100.0;
 const CAMERA_VERTICAL_SPEED_M_S: f32 = 260.0;
 const CAMERA_YAW_SPEED_RAD_S: f32 = 1.75;
+/// Slow enough that a one-second hold stays inside [`CAM_PITCH_MIN`]..[`CAM_PITCH_MAX`].
+const CAMERA_PITCH_SPEED_RAD_S: f32 = 0.5;
 const CAMERA_DOLLY_SPEED_M_S: f32 = 520.0;
+/// How long one press of T keeps the target beacon lit.
+const TARGET_BEACON_SECONDS: f32 = 2.0;
+/// Sphere drawn at `rig.target` so the beacon stays visible in the 3D view.
+const TARGET_BEACON_MESH_RADIUS_M: f32 = 1.5;
+/// Red wash on the clip shader. `.w` of the beacon uniform. Zero means off.
+const TARGET_BEACON_RADIUS_M: f32 = 22.0;
 const CAMERA_SCROLL_ZOOM_FACTOR: f32 = 0.12;
 const CAMERA_MOUSE_ORBIT_SENS: f32 = 0.005;
 const CAMERA_MOUSE_PAN_SENS: f32 = 0.0022;
@@ -96,6 +104,8 @@ enum ViewerAction {
     #[actionlike(Axis)]
     OrbitYaw,
     #[actionlike(Axis)]
+    Pitch,
+    #[actionlike(Axis)]
     Lift,
     #[actionlike(Axis)]
     Dolly,
@@ -107,6 +117,8 @@ enum ViewerAction {
     Keymap,
     #[actionlike(Button)]
     Plan,
+    #[actionlike(Button)]
+    Beacon,
     #[actionlike(Button)]
     OrbitDrag,
     #[actionlike(Button)]
@@ -124,17 +136,27 @@ struct Binding {
 const BINDINGS: &[Binding] = &[
     Binding {
         action: "Pan",
-        keys: "W Q S D",
+        keys: "W A S D",
         available: true,
     },
     Binding {
         action: "Orbit",
-        keys: "A / E, or right-drag",
+        keys: "Q / E, or right-drag",
+        available: true,
+    },
+    Binding {
+        action: "Pitch",
+        keys: "R / F",
         available: true,
     },
     Binding {
         action: "Lift",
-        keys: "R / F",
+        keys: "C / V",
+        available: true,
+    },
+    Binding {
+        action: "Beacon",
+        keys: "T",
         available: true,
     },
     Binding {
@@ -228,6 +250,22 @@ struct DeckPart {
 #[derive(Resource, Default)]
 struct KeymapOpen(bool);
 
+/// Red beacon left at the camera target by the T key.
+#[derive(Resource, Default)]
+struct ActiveBeacon {
+    position: Vec3,
+    remaining: f32,
+}
+
+#[derive(Component)]
+struct TargetBeacon;
+
+#[derive(Resource)]
+struct BeaconBulb {
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
 #[derive(Resource)]
 struct PlanView {
     enabled: bool,
@@ -258,6 +296,9 @@ struct ShipClipMaterial {
     /// `.xyz` = lamp position (m). `.w` = radius (m). Zero radius marks an unused slot.
     #[uniform(0)]
     lamps: [Vec4; LAMP_LIMIT],
+    /// `.xyz` = beacon position (m). `.w` = radius (m). Zero radius marks it off.
+    #[uniform(0)]
+    beacon: Vec4,
     #[texture(1)]
     #[sampler(2)]
     deck_pattern: Handle<Image>,
@@ -296,6 +337,7 @@ pub fn run_app_3d() {
         .insert_resource(CurrentDeck(8))
         .insert_resource(CameraRig::default_for_deck(8))
         .insert_resource(KeymapOpen(false))
+        .insert_resource(ActiveBeacon::default())
         .insert_resource(PlanView {
             enabled: false,
             scale: 1.0,
@@ -318,7 +360,14 @@ pub fn run_app_3d() {
         )
         .add_systems(
             Update,
-            (camera_controls, apply_camera, deck_and_keymap, sync_clip).chain(),
+            (
+                camera_controls,
+                apply_camera,
+                deck_and_keymap,
+                target_beacon,
+                sync_clip,
+            )
+                .chain(),
         )
         .add_systems(
             Update,
@@ -346,6 +395,8 @@ fn setup(
     mut commands: Commands,
     mut materials: ResMut<Assets<ShipClipMaterial>>,
     mut images: ResMut<Assets<Image>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
     deck: Res<CurrentDeck>,
 ) {
     let deck_pattern = images.add(procedural_deck_plan_texture_image());
@@ -355,9 +406,19 @@ fn setup(
         sun: sun_uniform(sun_rotation),
         eye: eye_uniform(Vec3::ZERO),
         lamps: [Vec4::ZERO; LAMP_LIMIT],
+        beacon: Vec4::ZERO,
         deck_pattern,
     });
     commands.insert_resource(SharedClipMaterial(clip_handle));
+    commands.insert_resource(BeaconBulb {
+        mesh: meshes.add(Sphere::new(TARGET_BEACON_MESH_RADIUS_M)),
+        material: standard_materials.add(StandardMaterial {
+            base_color: Color::srgb(1.0, 0.02, 0.01),
+            emissive: LinearRgba::new(8.0, 0.2, 0.05, 1.0),
+            unlit: true,
+            ..default()
+        }),
+    });
 
     commands.spawn((
         Camera3d::default(),
@@ -397,12 +458,12 @@ fn setup(
 }
 
 fn pan_binding() -> VirtualDPad {
-    // Q strafes, which is what A used to do. A orbits in Q's old direction.
-    VirtualDPad::new(KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyQ, KeyCode::KeyD)
+    // A strafes left. Q decreases yaw, which is what A used to do.
+    VirtualDPad::new(KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD)
 }
 
 fn orbit_binding() -> VirtualAxis {
-    VirtualAxis::new(KeyCode::KeyA, KeyCode::KeyE)
+    VirtualAxis::new(KeyCode::KeyQ, KeyCode::KeyE)
 }
 
 fn viewer_input_map() -> InputMap<ViewerAction> {
@@ -410,8 +471,12 @@ fn viewer_input_map() -> InputMap<ViewerAction> {
         .with_dual_axis(ViewerAction::Pan, pan_binding())
         .with_axis(ViewerAction::OrbitYaw, orbit_binding())
         .with_axis(
-            ViewerAction::Lift,
+            ViewerAction::Pitch,
             VirtualAxis::new(KeyCode::KeyF, KeyCode::KeyR),
+        )
+        .with_axis(
+            ViewerAction::Lift,
+            VirtualAxis::new(KeyCode::KeyV, KeyCode::KeyC),
         )
         .with_axis(
             ViewerAction::Dolly,
@@ -421,6 +486,7 @@ fn viewer_input_map() -> InputMap<ViewerAction> {
         .with(ViewerAction::DeckDown, KeyCode::PageDown)
         .with(ViewerAction::Keymap, KeyCode::KeyK)
         .with(ViewerAction::Plan, KeyCode::KeyP)
+        .with(ViewerAction::Beacon, KeyCode::KeyT)
         .with(ViewerAction::OrbitDrag, MouseButton::Right)
         .with(ViewerAction::PanDrag, MouseButton::Middle)
 }
@@ -769,6 +835,10 @@ fn camera_controls(
         for _ in motion.read() {}
     } else {
         rig.yaw += action.clamped_value(&ViewerAction::OrbitYaw) * CAMERA_YAW_SPEED_RAD_S * dt;
+        // R looks from higher up. F lowers that angle. C raises the target and V lowers it.
+        rig.pitch = (rig.pitch
+            + action.clamped_value(&ViewerAction::Pitch) * CAMERA_PITCH_SPEED_RAD_S * dt)
+            .clamp(CAM_PITCH_MIN, CAM_PITCH_MAX);
         rig.target.z += action.clamped_value(&ViewerAction::Lift) * CAMERA_VERTICAL_SPEED_M_S * dt;
         rig.distance = (rig.distance
             + action.clamped_value(&ViewerAction::Dolly) * CAMERA_DOLLY_SPEED_M_S * dt)
@@ -861,8 +931,73 @@ fn deck_and_keymap(
     }
 }
 
+fn target_beacon(
+    time: Res<Time>,
+    actions: Query<&ActionState<ViewerAction>>,
+    rig: Res<CameraRig>,
+    mut active: ResMut<ActiveBeacon>,
+    bulb: Option<Res<BeaconBulb>>,
+    mut commands: Commands,
+    mut beacons: Query<(Entity, &mut Transform), With<TargetBeacon>>,
+) {
+    let pressed = actions
+        .single()
+        .is_ok_and(|action| action.just_pressed(&ViewerAction::Beacon));
+    if pressed {
+        active.position = rig.target;
+        active.remaining = TARGET_BEACON_SECONDS;
+    } else if active.remaining > 0.0 {
+        active.remaining -= time.delta_secs();
+    }
+
+    let show = active.remaining > 0.0;
+    let at = active.position;
+    let mut found = false;
+    for (entity, mut transform) in &mut beacons {
+        if show && !found {
+            transform.translation = at;
+            found = true;
+        } else {
+            commands.entity(entity).despawn();
+        }
+    }
+    if show && !found {
+        let mut spawned = commands.spawn((
+            TargetBeacon,
+            Transform::from_translation(at),
+            beacon_point_light(),
+        ));
+        if let Some(bulb) = bulb {
+            spawned.insert((
+                Mesh3d(bulb.mesh.clone()),
+                MeshMaterial3d(bulb.material.clone()),
+            ));
+        }
+    }
+}
+
+fn beacon_point_light() -> PointLight {
+    PointLight {
+        color: Color::srgb(1.0, 0.02, 0.01),
+        intensity: 3_000_000.0,
+        range: TARGET_BEACON_RADIUS_M * 2.0,
+        shadows_enabled: false,
+        ..default()
+    }
+}
+
+/// `.xyz` is the target. `.w` is the radius while the flash is running, otherwise zero.
+fn beacon_uniform(position: Vec3, remaining: f32) -> Vec4 {
+    if remaining > 0.0 {
+        Vec4::new(position.x, position.y, position.z, TARGET_BEACON_RADIUS_M)
+    } else {
+        Vec4::ZERO
+    }
+}
+
 fn sync_clip(
     deck: Res<CurrentDeck>,
+    active: Res<ActiveBeacon>,
     shared: Option<Res<SharedClipMaterial>>,
     cabin_lamps: Option<Res<CabinLamps>>,
     mut materials: ResMut<Assets<ShipClipMaterial>>,
@@ -891,10 +1026,12 @@ fn sync_clip(
         .as_ref()
         .map(|cabin_lamps| cabin_lamps.0)
         .unwrap_or([Vec4::ZERO; LAMP_LIMIT]);
+    let beacon = beacon_uniform(active.position, active.remaining);
     if clip_data == material.clip_data
         && sun == material.sun
         && eye == material.eye
         && lamps == material.lamps
+        && beacon == material.beacon
     {
         return;
     }
@@ -905,6 +1042,7 @@ fn sync_clip(
     material.sun = sun;
     material.eye = eye;
     material.lamps = lamps;
+    material.beacon = beacon;
 }
 
 fn sun_light_rotation() -> Quat {
@@ -1659,10 +1797,10 @@ fn pan_basis(rig: &CameraRig) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
     use bevy::input::InputPlugin;
-    use bevy::time::TimeUpdateStrategy;
+    use bevy::time::{TimeUpdateStrategy, Virtual};
     use std::time::Duration;
 
-    const HELD_KEYS: [KeyCode; 10] = [
+    const HELD_KEYS: [KeyCode; 13] = [
         KeyCode::KeyW,
         KeyCode::KeyA,
         KeyCode::KeyS,
@@ -1671,6 +1809,9 @@ mod tests {
         KeyCode::KeyE,
         KeyCode::KeyR,
         KeyCode::KeyF,
+        KeyCode::KeyC,
+        KeyCode::KeyV,
+        KeyCode::KeyT,
         KeyCode::PageUp,
         KeyCode::PageDown,
     ];
@@ -1686,13 +1827,17 @@ mod tests {
         app.insert_resource(CameraRig::default_for_deck(6));
         app.insert_resource(CurrentDeck(6));
         app.insert_resource(KeymapOpen(false));
+        app.insert_resource(ActiveBeacon::default());
         app.insert_resource(PlanView {
             enabled: false,
             scale: 1.0,
         });
         app.world_mut()
             .spawn((viewer_input_map(), ActionState::<ViewerAction>::default()));
-        app.add_systems(Update, (camera_controls, deck_and_keymap).chain());
+        app.add_systems(
+            Update,
+            (camera_controls, deck_and_keymap, target_beacon).chain(),
+        );
         app
     }
 
@@ -1732,26 +1877,26 @@ mod tests {
     }
 
     #[test]
-    fn q_strafes_and_a_orbits_without_changing_height() {
+    fn a_strafes_and_q_orbits_without_changing_height() {
         let mut app = camera_app();
         app.update();
         let (start, yaw) = rig(&mut app);
         let (right, _) = pan_basis(app.world().resource::<CameraRig>());
 
-        hold(&mut app, KeyCode::KeyQ);
-        let (after_q, yaw_after_q) = rig(&mut app);
-        let q_move = after_q - start;
-        let dt = app.world().resource::<Time>().delta_secs();
-        assert!((q_move.dot(-right) - CAMERA_PAN_SPEED_M_S * dt).abs() < 1e-2);
-        assert!(q_move.z.abs() < 1e-4);
-        assert_eq!(yaw_after_q, yaw);
-
-        let (before_a, _) = rig(&mut app);
         hold(&mut app, KeyCode::KeyA);
         let (after_a, yaw_after_a) = rig(&mut app);
-        assert_eq!(after_a, before_a);
+        let a_move = after_a - start;
+        let dt = app.world().resource::<Time>().delta_secs();
+        assert!((a_move.dot(-right) - CAMERA_PAN_SPEED_M_S * dt).abs() < 1e-2);
+        assert!(a_move.z.abs() < 1e-4);
+        assert_eq!(yaw_after_a, yaw);
+
+        let (before_q, _) = rig(&mut app);
+        hold(&mut app, KeyCode::KeyQ);
+        let (after_q, yaw_after_q) = rig(&mut app);
+        assert_eq!(after_q, before_q);
         let orbit_dt = app.world().resource::<Time>().delta_secs();
-        assert!((yaw_after_a - yaw + CAMERA_YAW_SPEED_RAD_S * orbit_dt).abs() < 1e-3);
+        assert!((yaw_after_q - yaw + CAMERA_YAW_SPEED_RAD_S * orbit_dt).abs() < 1e-3);
     }
 
     #[test]
@@ -1777,18 +1922,82 @@ mod tests {
         let dt = app.world().resource::<Time>().delta_secs();
         assert!((yaw_after_e - yaw_before_e - CAMERA_YAW_SPEED_RAD_S * dt).abs() < 1e-3);
 
-        let (before_r, _) = rig(&mut app);
+        let (before_pitch, _) = rig(&mut app);
+        let pitch_before_r = app.world().resource::<CameraRig>().pitch;
         hold(&mut app, KeyCode::KeyR);
         let (after_r, _) = rig(&mut app);
+        let pitch_after_r = app.world().resource::<CameraRig>().pitch;
         let dt = app.world().resource::<Time>().delta_secs();
-        assert!((after_r.z - before_r.z - CAMERA_VERTICAL_SPEED_M_S * dt).abs() < 1e-2);
-        assert_eq!(after_r.x, before_r.x);
-        assert_eq!(after_r.y, before_r.y);
+        assert_eq!(after_r, before_pitch);
+        assert!((pitch_after_r - pitch_before_r - CAMERA_PITCH_SPEED_RAD_S * dt).abs() < 1e-3);
+        assert!(pitch_after_r < CAM_PITCH_MAX);
 
         hold(&mut app, KeyCode::KeyF);
         let (after_f, _) = rig(&mut app);
+        let pitch_after_f = app.world().resource::<CameraRig>().pitch;
         let dt = app.world().resource::<Time>().delta_secs();
-        assert!((after_r.z - after_f.z - CAMERA_VERTICAL_SPEED_M_S * dt).abs() < 1e-2);
+        assert_eq!(after_f, before_pitch);
+        assert!((pitch_after_r - pitch_after_f - CAMERA_PITCH_SPEED_RAD_S * dt).abs() < 1e-3);
+        assert!(pitch_after_f > CAM_PITCH_MIN);
+
+        let (before_c, _) = rig(&mut app);
+        let pitch_before_c = app.world().resource::<CameraRig>().pitch;
+        hold(&mut app, KeyCode::KeyC);
+        let (after_c, _) = rig(&mut app);
+        let dt = app.world().resource::<Time>().delta_secs();
+        assert!((after_c.z - before_c.z - CAMERA_VERTICAL_SPEED_M_S * dt).abs() < 1e-2);
+        assert_eq!(after_c.x, before_c.x);
+        assert_eq!(after_c.y, before_c.y);
+        assert_eq!(app.world().resource::<CameraRig>().pitch, pitch_before_c);
+
+        hold(&mut app, KeyCode::KeyV);
+        let (after_v, _) = rig(&mut app);
+        let dt = app.world().resource::<Time>().delta_secs();
+        assert!((after_c.z - after_v.z - CAMERA_VERTICAL_SPEED_M_S * dt).abs() < 1e-2);
+        assert_eq!(after_v.x, before_c.x);
+        assert_eq!(after_v.y, before_c.y);
+    }
+
+    #[test]
+    fn t_places_a_beacon_at_the_target_for_two_seconds() {
+        let mut app = camera_app();
+        app.update();
+        let (target, yaw) = rig(&mut app);
+        let pitch = app.world().resource::<CameraRig>().pitch;
+        let distance = app.world().resource::<CameraRig>().distance;
+        assert_eq!(beacon_at(&mut app), None);
+
+        hold(&mut app, KeyCode::KeyT);
+        assert_eq!(rig(&mut app).0, target);
+        assert_eq!(rig(&mut app).1, yaw);
+        assert_eq!(app.world().resource::<CameraRig>().pitch, pitch);
+        assert_eq!(app.world().resource::<CameraRig>().distance, distance);
+        assert_eq!(beacon_at(&mut app), Some(target));
+        assert!(
+            (app.world().resource::<ActiveBeacon>().remaining - TARGET_BEACON_SECONDS).abs() < 1e-4
+        );
+
+        // Virtual time clamps a 1s manual step to 250ms unless this is raised.
+        app.world_mut()
+            .resource_mut::<Time<Virtual>>()
+            .set_max_delta(Duration::from_secs(4));
+
+        app.update();
+        let dt = app.world().resource::<Time>().delta_secs();
+        assert!((dt - 1.0).abs() < 1e-3);
+        assert!((app.world().resource::<ActiveBeacon>().remaining - 1.0).abs() < 1e-3);
+        assert_eq!(beacon_at(&mut app), Some(target));
+        assert_eq!(rig(&mut app).0, target);
+
+        app.update();
+        let dt = app.world().resource::<Time>().delta_secs();
+        assert!((dt - 1.0).abs() < 1e-3);
+        assert!(app.world().resource::<ActiveBeacon>().remaining <= 0.0);
+        assert_eq!(beacon_at(&mut app), None);
+        assert_eq!(rig(&mut app).0, target);
+        assert_eq!(rig(&mut app).1, yaw);
+        assert_eq!(app.world().resource::<CameraRig>().pitch, pitch);
+        assert_eq!(app.world().resource::<CameraRig>().distance, distance);
     }
 
     #[test]
@@ -1875,8 +2084,23 @@ mod tests {
             .iter()
             .find(|binding| binding.action == "Orbit")
             .unwrap();
-        assert_eq!(pan.keys, "W Q S D");
-        assert_eq!(orbit.keys, "A / E, or right-drag");
+        assert_eq!(pan.keys, "W A S D");
+        assert_eq!(orbit.keys, "Q / E, or right-drag");
+        let pitch = BINDINGS
+            .iter()
+            .find(|binding| binding.action == "Pitch")
+            .unwrap();
+        let lift = BINDINGS
+            .iter()
+            .find(|binding| binding.action == "Lift")
+            .unwrap();
+        let beacon = BINDINGS
+            .iter()
+            .find(|binding| binding.action == "Beacon")
+            .unwrap();
+        assert_eq!(pitch.keys, "R / F");
+        assert_eq!(lift.keys, "C / V");
+        assert_eq!(beacon.keys, "T");
         assert_eq!(
             format!("{:?}", pan_binding()),
             format!(
@@ -2010,6 +2234,20 @@ mod tests {
         assert_eq!(layer_visibility(&app, lid), Visibility::Hidden);
         assert_eq!(layer_visibility(&app, open_rooms), Visibility::Hidden);
         assert_eq!(layer_visibility(&app, open_lid), Visibility::Hidden);
+    }
+
+    fn beacon_at(app: &mut App) -> Option<Vec3> {
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(&Transform, &PointLight), With<TargetBeacon>>();
+        let mut found = None;
+        for (transform, light) in query.iter(app.world()) {
+            let color = light.color.to_linear();
+            assert!(color.red > color.green && color.red > color.blue);
+            assert!(found.is_none());
+            found = Some(transform.translation);
+        }
+        found
     }
 
     fn layer_visibility(app: &App, entity: Entity) -> Visibility {
