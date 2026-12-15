@@ -12,6 +12,8 @@ use bevy::render::render_resource::{
 use bevy::shader::ShaderRef;
 use sim::{SHIP_BEAM_M, SHIP_LENGTH_M};
 
+use crate::venue_props::POOL;
+
 const SEA_SHADER: &str = concat!("embedded://", env!("CARGO_CRATE_NAME"), "/shaders/sea.wgsl");
 pub const SEA_SIDE: usize = 64;
 pub const SEA_REST_Z: f32 = -0.4;
@@ -291,6 +293,116 @@ fn face_normal(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> [f32; 3] {
     [nx / len, ny / len, nz / len]
 }
 
+/// Pool triangles leave the clip mesh so they can wear [`SeaMaterial`].
+/// The clip mesh keeps every other triangle, including wastewater tank tops.
+pub fn split_pool_mesh(mesh: &Mesh) -> (Option<Mesh>, Option<Mesh>) {
+    let positions = match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+        Some(VertexAttributeValues::Float32x3(values)) => values.clone(),
+        _ => return (Some(mesh.clone()), None),
+    };
+    let colors = match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+        Some(VertexAttributeValues::Float32x4(values)) => values.clone(),
+        _ => return (Some(mesh.clone()), None),
+    };
+    let normals = match mesh.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(VertexAttributeValues::Float32x3(values)) => values.clone(),
+        _ => vec![[0.0, 0.0, 1.0]; positions.len()],
+    };
+    let uvs = match mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
+        Some(VertexAttributeValues::Float32x2(values)) => values.clone(),
+        _ => vec![[0.0, 0.0]; positions.len()],
+    };
+    let indices = match mesh.indices() {
+        Some(Indices::U32(values)) => values.clone(),
+        Some(Indices::U16(values)) => values.iter().copied().map(u32::from).collect(),
+        None => (0..positions.len() as u32).collect(),
+    };
+    let mut clip = SplitAccum::new(positions.len());
+    let mut pool = SplitAccum::new(positions.len());
+    for triangle in indices.chunks_exact(3) {
+        let corners = [
+            triangle[0] as usize,
+            triangle[1] as usize,
+            triangle[2] as usize,
+        ];
+        let target = if corners.iter().all(|index| is_pool_color(&colors[*index])) {
+            &mut pool
+        } else {
+            &mut clip
+        };
+        for index in corners {
+            target.push(index, &positions, &normals, &uvs, &colors);
+        }
+    }
+    (clip.into_mesh(), pool.into_mesh())
+}
+
+fn is_pool_color(color: &[f32; 4]) -> bool {
+    color
+        .iter()
+        .zip(POOL)
+        .all(|(got, want)| (got - want).abs() < 1e-4)
+}
+
+struct SplitAccum {
+    remap: Vec<Option<u32>>,
+    positions: Vec<[f32; 3]>,
+    normals: Vec<[f32; 3]>,
+    uvs: Vec<[f32; 2]>,
+    colors: Vec<[f32; 4]>,
+    indices: Vec<u32>,
+}
+
+impl SplitAccum {
+    fn new(vertex_count: usize) -> Self {
+        Self {
+            remap: vec![None; vertex_count],
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            colors: Vec::new(),
+            indices: Vec::new(),
+        }
+    }
+
+    fn push(
+        &mut self,
+        index: usize,
+        positions: &[[f32; 3]],
+        normals: &[[f32; 3]],
+        uvs: &[[f32; 2]],
+        colors: &[[f32; 4]],
+    ) {
+        let mapped = if let Some(mapped) = self.remap[index] {
+            mapped
+        } else {
+            let mapped = self.positions.len() as u32;
+            self.remap[index] = Some(mapped);
+            self.positions.push(positions[index]);
+            self.normals
+                .push(normals.get(index).copied().unwrap_or([0.0, 0.0, 1.0]));
+            self.uvs.push(uvs.get(index).copied().unwrap_or([0.0, 0.0]));
+            self.colors.push(colors[index]);
+            mapped
+        };
+        self.indices.push(mapped);
+    }
+
+    fn into_mesh(self) -> Option<Mesh> {
+        if self.indices.is_empty() {
+            None
+        } else {
+            Some(colored_mesh(
+                self.positions,
+                self.normals,
+                self.uvs,
+                self.colors,
+                self.indices,
+            ))
+        }
+    }
+}
+
 fn colored_mesh(
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
@@ -346,5 +458,70 @@ mod tests {
             .fold(f32::MIN, f32::max);
         assert!(max_x - min_x >= 2.0 * SHIP_LENGTH_M);
         assert!(grid.positions.iter().all(|point| point[2] == SEA_REST_Z));
+    }
+
+    #[test]
+    fn split_pool_mesh_keeps_tank_water() {
+        use crate::venue_props::WATER;
+
+        let positions = vec![
+            [0.0, 0.0, 0.2],
+            [2.0, 0.0, 0.2],
+            [2.0, 2.0, 0.2],
+            [0.0, 2.0, 0.2],
+            [4.0, 0.0, 1.4],
+            [6.0, 0.0, 1.4],
+            [6.0, 2.0, 1.4],
+            [4.0, 2.0, 1.4],
+        ];
+        let mesh = colored_mesh(
+            positions.clone(),
+            vec![[0.0, 0.0, 1.0]; 8],
+            vec![[0.0, 0.0]; 8],
+            vec![POOL, POOL, POOL, POOL, WATER, WATER, WATER, WATER],
+            vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7],
+        );
+        let (clip, sea) = split_pool_mesh(&mesh);
+        let sea = sea.expect("pool water");
+        let clip = clip.expect("tank water");
+        assert!(colors_of(&sea).iter().all(|color| same_color(color, &POOL)));
+        assert!(colors_of(&clip)
+            .iter()
+            .all(|color| same_color(color, &WATER)));
+        let mut got = positions_of(&sea);
+        got.extend(positions_of(&clip));
+        let mut want = positions;
+        sort_points(&mut got);
+        sort_points(&mut want);
+        assert_eq!(got, want);
+    }
+
+    fn colors_of(mesh: &Mesh) -> Vec<[f32; 4]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_COLOR) {
+            Some(VertexAttributeValues::Float32x4(values)) => values.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn positions_of(mesh: &Mesh) -> Vec<[f32; 3]> {
+        match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(values)) => values.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn same_color(got: &[f32; 4], want: &[f32; 4]) -> bool {
+        got.iter()
+            .zip(want)
+            .all(|(left, right)| (left - right).abs() < 1e-5)
+    }
+
+    fn sort_points(points: &mut [[f32; 3]]) {
+        points.sort_by(|left, right| {
+            left[0]
+                .total_cmp(&right[0])
+                .then(left[1].total_cmp(&right[1]))
+                .then(left[2].total_cmp(&right[2]))
+        });
     }
 }
