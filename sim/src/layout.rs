@@ -17,6 +17,10 @@
 //! corridor, and why the 2,805 staterooms are a 4.4 m module along the real
 //! cabin bands. Fishing has no Icon venue; the sim still needs one station.
 
+use crate::cores::{
+    escalator_deck, Footprint, AFT_ELEVATOR, AFT_STAIR, ESCALATOR, FWD_ELEVATOR, FWD_LAST_DECK,
+    FWD_STAIR,
+};
 use crate::geom::{rect_polygon, shared_edge_span};
 use crate::hull::{rect_on_deck, SHIP_BEAM_M, WATERLINE_BEAM_M};
 use crate::kinds::RoomKind;
@@ -69,10 +73,10 @@ const PORT_CABIN_Y1: f32 = 61.2;
 const PORT_CABIN_Y0: f32 = PORT_CABIN_Y1 - BALCONY_DEPTH_M - INTERIOR_DEPTH_M;
 const PORT_HALL_Y1: f32 = PORT_CABIN_Y0;
 
-const AFT_X0: f32 = 72.0;
-const AFT_X1: f32 = 82.0;
-const FWD_X0: f32 = 258.0;
-const FWD_X1: f32 = 268.0;
+const AFT_X0: f32 = AFT_STAIR.x0;
+const AFT_X1: f32 = AFT_ELEVATOR.x1;
+const FWD_X0: f32 = FWD_STAIR.x0;
+const FWD_X1: f32 = FWD_ELEVATOR.x1;
 const HALL_X0: f32 = 36.0;
 const HALL_X1: f32 = 292.0;
 
@@ -170,33 +174,36 @@ fn build_deck(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
 }
 
 fn place_stairs(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
+    place_shaft(drafts, deck, AFT_STAIR, RoomKind::Stair)?;
+    place_shaft(drafts, deck, AFT_ELEVATOR, RoomKind::Corridor)?;
+    if deck <= FWD_LAST_DECK {
+        place_shaft(drafts, deck, FWD_STAIR, RoomKind::Stair)?;
+        place_shaft(drafts, deck, FWD_ELEVATOR, RoomKind::Corridor)?;
+    }
+    if escalator_deck(deck) {
+        place_shaft(drafts, deck, ESCALATOR, RoomKind::Corridor)?;
+    }
+    Ok(())
+}
+
+fn place_shaft(
+    drafts: &mut Vec<Draft>,
+    deck: u8,
+    shaft: Footprint,
+    kind: RoomKind,
+) -> Result<(), String> {
     must(
         drafts,
         Draft {
             deck,
-            kind: RoomKind::Stair,
-            name: "Aft atrium",
-            x0: AFT_X0,
-            y0: SPINE_Y0,
-            x1: AFT_X1,
-            y1: SPINE_Y1,
+            kind,
+            name: shaft.name,
+            x0: shaft.x0,
+            y0: shaft.y0,
+            x1: shaft.x1,
+            y1: shaft.y1,
         },
-    )?;
-    if deck < 19 {
-        must(
-            drafts,
-            Draft {
-                deck,
-                kind: RoomKind::Stair,
-                name: "Forward atrium",
-                x0: FWD_X0,
-                y0: SPINE_Y0,
-                x1: FWD_X1,
-                y1: SPINE_Y1,
-            },
-        )?;
-    }
-    Ok(())
+    )
 }
 
 fn place_alleys(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
@@ -241,6 +248,11 @@ fn place_atria(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
         ("Aft atrium", AFT_X0, AFT_X1),
         ("Forward atrium", FWD_X0, FWD_X1),
     ] {
+        let starboard_top = if name == "Forward atrium" && escalator_deck(deck) {
+            ESCALATOR.y0
+        } else {
+            SPINE_Y0
+        };
         must(
             drafts,
             Draft {
@@ -250,7 +262,7 @@ fn place_atria(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
                 x0,
                 y0: STBD_HALL_Y1,
                 x1,
-                y1: SPINE_Y0,
+                y1: starboard_top,
             },
         )?;
         must(
