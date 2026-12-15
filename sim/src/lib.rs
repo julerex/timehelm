@@ -5,6 +5,7 @@
 //! should call [`World::step`].
 
 mod command;
+mod cores;
 mod fittings;
 mod geom;
 mod hull;
@@ -16,6 +17,7 @@ mod world;
 mod zones;
 
 pub use command::{authorize, Command, Role, ViewOnly};
+pub use cores::{escalator_deck, Footprint, ESCALATOR, FWD_LAST_DECK};
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
 pub use geom::{polygon_area, polygon_centroid, segment_crosses_span, shared_edge_span, EdgeSpan};
 pub use hull::{
@@ -255,4 +257,61 @@ fn zone_limits() {
         door.class == DoorClass::B && built.rooms[other as usize].name.contains("alley")
     });
     assert!(alley, "a cabin door off the cut stays class B");
+}
+
+#[cfg(test)]
+#[test]
+fn cores_stack() {
+    use crate::kinds::RoomKind;
+
+    let built = layout::build_ship().expect("layout");
+    let same_plan = |name: &str| {
+        let shafts: Vec<_> = built
+            .rooms
+            .iter()
+            .filter(|room| room.name == name)
+            .collect();
+        assert!(!shafts.is_empty(), "{name} missing");
+        let plan = &shafts[0].polygon;
+        assert!(
+            shafts.iter().all(|room| room.polygon == *plan),
+            "{name} moves between decks"
+        );
+    };
+    same_plan("Aft stair");
+    same_plan("Forward stair");
+    same_plan("Aft elevator");
+    same_plan("Forward elevator");
+    assert!(built
+        .rooms
+        .iter()
+        .any(|room| room.name == "Aft stair" && room.deck == 19));
+    assert!(!built
+        .rooms
+        .iter()
+        .any(|room| room.name == "Forward stair" && room.deck >= 19));
+    let escape: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.kind == RoomKind::Stair)
+        .collect();
+    assert!(escape
+        .iter()
+        .all(|room| room.name == "Aft stair" || room.name == "Forward stair"));
+    assert!(built.rooms.iter().any(|room| {
+        room.name == "Aft elevator" && room.kind != RoomKind::Stair && room.deck == 5
+    }));
+    let mut escalators: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Escalator")
+        .map(|room| room.deck)
+        .collect();
+    escalators.sort_unstable();
+    assert_eq!(escalators, vec![2, 4, 5]);
+    assert!(built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Escalator")
+        .all(|room| room.kind != RoomKind::Stair));
 }
