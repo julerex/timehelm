@@ -23,11 +23,13 @@ pub use geom::{polygon_area, polygon_centroid, segment_crosses_span, shared_edge
 pub use hull::{
     beam_for_deck, deck_hull, deck_hull_polygon, deck_hull_polygon_upper, hull_for_deck,
     point_in_polygon, point_on_deck, rect_on_deck, DeckHull, DECKHOUSE_BEAM_M, DRAFT_M,
-    INNER_BOTTOM_M, MACHINERY_FLOOR_M, PARK_X0, PARK_X1, PARK_Y0, PARK_Y1, SHIP_BEAM_M,
-    SHIP_LENGTH_M, UPPER_DECK_START, WATERLINE_BEAM_M,
+    GANGWAY_DECK, GANGWAY_X0, GANGWAY_X1, INNER_BOTTOM_M, MACHINERY_FLOOR_M, PARK_X0, PARK_X1,
+    PARK_Y0, PARK_Y1, SHIP_BEAM_M, SHIP_LENGTH_M, UPPER_DECK_START, WATERLINE_BEAM_M,
 };
 pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
-pub use layout::{DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES};
+#[cfg(not(test))]
+pub use layout::lifeboat_bays;
+pub use layout::{LifeboatBay, DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES};
 pub use proto::{
     format_unix_utc, respond_to_client, ClientMessage, CommunityTotals, CrewView, RoomView,
     ServerMessage, StockView, WorldDelta, WorldSnapshot,
@@ -400,4 +402,40 @@ fn machinery_block() {
         "shore recess should break the shell"
     );
     assert!(point_on_deck(0, glam::Vec2::new(40.0, shell + 1.0)));
+}
+
+#[cfg(test)]
+#[test]
+fn lifeboat_bays() {
+    let bays = layout::lifeboat_bays();
+    assert_eq!(bays.len(), 17);
+    let shell = (SHIP_BEAM_M - DECKHOUSE_BEAM_M) * 0.5;
+    assert!(bays.iter().all(|bay| {
+        bay.deck == 6
+            && ((bay.y - shell).abs() < 0.05 || (bay.y - (shell + DECKHOUSE_BEAM_M)).abs() < 0.05)
+    }));
+    let opening = (GANGWAY_X0 + GANGWAY_X1) * 0.5;
+    let deckhouse = (SHIP_BEAM_M - DECKHOUSE_BEAM_M) * 0.5;
+    assert_eq!(GANGWAY_DECK, 2);
+    assert!(!point_on_deck(
+        GANGWAY_DECK,
+        glam::Vec2::new(opening, deckhouse + 0.4)
+    ));
+    assert!(point_on_deck(
+        GANGWAY_DECK,
+        glam::Vec2::new(opening - 20.0, deckhouse + 0.4)
+    ));
+    assert!(point_on_deck(
+        GANGWAY_DECK,
+        glam::Vec2::new(200.0, deckhouse + 0.4)
+    ));
+    let built = layout::build_ship().expect("layout");
+    assert!(built.rooms.iter().any(|room| {
+        room.deck == 2
+            && room.name == "Gangway"
+            && room
+                .polygon
+                .iter()
+                .any(|point| (GANGWAY_X0..=GANGWAY_X1).contains(&point[0]))
+    }));
 }
