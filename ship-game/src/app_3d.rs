@@ -16,6 +16,9 @@ use crate::deck_geometry::{
     HULL_PLATE_HALF_THICKNESS_M,
 };
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
+use crate::sea::{
+    animate_sea, sea_mesh, sea_skirt_mesh, SeaMaterial, SeaPlugin, SeaSurface, SharedSeaMaterial,
+};
 use crate::shader_embed::ShipShaderEmbedPlugin;
 use crate::shared::{asset_plugin, primary_window};
 use crate::sky::{sky_cubemap_image, sky_fog, skybox_brightness};
@@ -55,6 +58,8 @@ const CAMERA_MOUSE_PAN_SENS: f32 = 0.0022;
 const CAM_DEFAULT_DISTANCE_M: f32 = 44.0;
 const CAM_MIN_DISTANCE_M: f32 = 5.0;
 const CAM_MAX_DISTANCE_M: f32 = 6200.0;
+/// Perspective far plane. Covers a full dolly plus the sea grid, which reaches about 750 m past the hull.
+const PERSPECTIVE_FAR_M: f32 = 8_000.0;
 const CAM_PITCH_MIN: f32 = 0.15;
 const CAM_PITCH_MAX: f32 = 1.42;
 const FLOOR_THICKNESS_M: f32 = 0.22;
@@ -340,6 +345,7 @@ pub fn run_app_3d() {
         )
         .add_plugins(ShipShaderEmbedPlugin)
         .add_plugins(MaterialPlugin::<ShipClipMaterial>::default())
+        .add_plugins(SeaPlugin)
         .add_plugins(InputManagerPlugin::<ViewerAction>::default())
         .insert_resource(start_inbox())
         .init_resource::<LiveWorld>()
@@ -377,6 +383,10 @@ pub fn run_app_3d() {
                 sync_clip,
             )
                 .chain(),
+        )
+        .add_systems(
+            Update,
+            animate_sea.after(spawn_ship_once).after(apply_camera),
         )
         .add_systems(
             Update,
@@ -439,6 +449,7 @@ fn setup(
             ..default()
         },
         Transform::default(),
+        perspective_projection(),
         Skybox {
             image: sky,
             brightness: skybox_brightness(),
@@ -578,9 +589,14 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
     ));
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the sea material is spawned with the ship, beside the existing clip handle"
+)]
 fn spawn_ship_once(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut sea_materials: ResMut<Assets<SeaMaterial>>,
     clip: Option<Res<SharedClipMaterial>>,
     live: Res<LiveWorld>,
     mut spawned: ResMut<ShipSpawned>,
@@ -701,6 +717,7 @@ fn spawn_ship_once(
         }
     }
     commands.insert_resource(CabinLamps(lamp_uniform(&snapshot.rooms)));
+    spawn_sea(&mut commands, &mut meshes, &mut sea_materials, &clip.0);
     let now = time.elapsed_secs();
     for crew in &snapshot.crew {
         let pos = crew_pos(crew);
@@ -719,6 +736,38 @@ fn spawn_ship_once(
         ));
     }
     spawned.0 = true;
+}
+
+fn spawn_sea(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    sea_materials: &mut Assets<SeaMaterial>,
+    clip: &Handle<ShipClipMaterial>,
+) {
+    let outline = deck_hull(0).outlines.into_iter().next().unwrap_or_default();
+    let ring: Vec<[f32; 2]> = outline.iter().map(|point| [point.x, point.y]).collect();
+    if let Some(mesh) = sea_skirt_mesh(&ring) {
+        commands.spawn((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(clip.clone()),
+            DeckPart {
+                deck: 0,
+                layer: DeckLayer::Shell,
+            },
+        ));
+    }
+    let handle = sea_materials.add(SeaMaterial {
+        sun: sun_uniform(sun_light_rotation()),
+        eye: Vec4::new(0.0, 0.0, 0.0, SUN_SPECULAR_GAIN),
+        time: Vec4::ZERO,
+        fog: sky_fog(),
+    });
+    commands.insert_resource(SharedSeaMaterial(handle.clone()));
+    commands.spawn((
+        Mesh3d(meshes.add(sea_mesh(0.0))),
+        MeshMaterial3d(handle),
+        SeaSurface,
+    ));
 }
 
 fn sync_crew(time: Res<Time>, live: Res<LiveWorld>, mut crew: Query<&mut CrewBody>) {
@@ -896,6 +945,13 @@ fn camera_controls(
     }
 }
 
+fn perspective_projection() -> Projection {
+    Projection::Perspective(PerspectiveProjection {
+        far: PERSPECTIVE_FAR_M,
+        ..default()
+    })
+}
+
 fn apply_camera(
     rig: Res<CameraRig>,
     plan: Res<PlanView>,
@@ -921,7 +977,7 @@ fn apply_camera(
             *transform = Transform::from_translation(eye)
                 .looking_at(Vec3::new(rig.target.x, rig.target.y, deck_z), Vec3::Y);
         } else if !projection.is_perspective() {
-            *projection = Projection::Perspective(PerspectiveProjection::default());
+            *projection = perspective_projection();
             *transform = rig_transform(&rig);
         } else {
             *transform = rig_transform(&rig);
@@ -1850,6 +1906,7 @@ fn pan_basis(rig: &CameraRig) -> (Vec3, Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sea::sea_rest_grid;
     use bevy::input::InputPlugin;
     use bevy::time::{TimeUpdateStrategy, Virtual};
     use std::time::Duration;
@@ -2095,6 +2152,19 @@ mod tests {
                 .z,
             eye_z
         );
+    }
+
+    #[test]
+    fn perspective_far_keeps_the_sea_inside_a_full_dolly() {
+        let grid = sea_rest_grid();
+        let center_x = SHIP_LENGTH_M * 0.5;
+        let center_y = SHIP_BEAM_M * 0.5;
+        let radius = grid.positions.iter().fold(0.0_f32, |best, point| {
+            let dx = point[0] - center_x;
+            let dy = point[1] - center_y;
+            best.max((dx * dx + dy * dy).sqrt())
+        });
+        assert!(PERSPECTIVE_FAR_M > CAM_MAX_DISTANCE_M + radius);
     }
 
     #[test]
