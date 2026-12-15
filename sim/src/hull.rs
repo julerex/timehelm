@@ -61,6 +61,11 @@ const BOW_RUN_M: f32 = 70.0;
 const STERN_RADIUS_M: f32 = 18.0;
 const BOW_POWER: f32 = 1.35;
 
+/// Pearl of the Seas, 15 m across, centered on the Royal Promenade.
+pub const PEARL_X: f32 = 170.0;
+pub const PEARL_Y: f32 = 32.5;
+pub const PEARL_DIAMETER_M: f32 = 15.0;
+
 /// Central Park opening on the cabin decks above Icon deck 8.
 pub const PARK_X0: f32 = 118.0;
 pub const PARK_X1: f32 = 242.0;
@@ -88,6 +93,7 @@ fn full_outline(deck: usize) -> Vec<Vec2> {
         inset + beam_for_deck(deck),
         BOW_RUN_M,
         STERN_RADIUS_M,
+        BOW_POWER,
     );
     if deck == 0 {
         notch_shore_connection(&mut ring);
@@ -141,13 +147,29 @@ pub fn deck_hull_polygon_upper() -> Vec<Vec2> {
 /// Hull outlines for a deck index.
 pub fn deck_hull(deck: usize) -> DeckHull {
     match deck {
+        5 | 6 => DeckHull {
+            outlines: vec![full_outline(deck)],
+            holes: vec![circle(PEARL_X, PEARL_Y, PEARL_DIAMETER_M * 0.5, 24)],
+        },
+        7 => DeckHull {
+            outlines: vec![full_outline(deck)],
+            holes: vec![rect(88.0, 40.0, 100.0, 48.0)],
+        },
         9..=13 => DeckHull {
             outlines: vec![full_outline(deck)],
             holes: vec![rect(PARK_X0, PARK_Y0, PARK_X1, PARK_Y1)],
         },
-        15 | 16 => DeckHull {
+        14 => DeckHull {
+            outlines: vec![aquadome_outline()],
+            holes: vec![rect(40.0, 40.0, 50.0, 48.0)],
+        },
+        15 => DeckHull {
             outlines: vec![stepped(deck, 16.0, 350.0, 3.0, 62.0, 46.0, 14.0)],
-            holes: Vec::new(),
+            holes: vec![rect(100.0, 21.5, 120.0, 24.5)],
+        },
+        16 => DeckHull {
+            outlines: vec![stepped(deck, 16.0, 350.0, 3.0, 62.0, 46.0, 14.0)],
+            holes: vec![rect(146.0, 21.5, 158.0, 24.5)],
         },
         17 | 18 => DeckHull {
             outlines: vec![
@@ -158,7 +180,7 @@ pub fn deck_hull(deck: usize) -> DeckHull {
         },
         19 => DeckHull {
             outlines: vec![stepped(deck, 18.0, 132.0, 12.0, 54.0, 12.0, 12.0)],
-            holes: Vec::new(),
+            holes: vec![rect(36.0, 24.0, 44.0, 30.0), rect(104.0, 24.0, 108.0, 30.0)],
         },
         _ => DeckHull {
             outlines: vec![full_outline(deck)],
@@ -178,7 +200,7 @@ fn stepped(
     stern_r: f32,
 ) -> Vec<Vec2> {
     let (y0, y1) = cap_span(y_stbd, y_port, deck);
-    waterline(x_aft, x_fore, y0, y1, bow_run, stern_r)
+    waterline(x_aft, x_fore, y0, y1, bow_run, stern_r, BOW_POWER)
 }
 
 fn cap_span(y0: f32, y1: f32, deck: usize) -> (f32, f32) {
@@ -282,6 +304,30 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Vec2> {
     ]
 }
 
+fn circle(cx: f32, cy: f32, radius: f32, steps: usize) -> Vec<Vec2> {
+    (0..steps)
+        .map(|step| {
+            let angle = step as f32 / steps as f32 * std::f32::consts::TAU;
+            Vec2::new(cx + radius * angle.cos(), cy + radius * angle.sin())
+        })
+        .collect()
+}
+
+/// Blunt glass bow on deck 14, forward of the cabin block, still one ring so the
+/// Hideaway tank is cut from the plate.
+fn aquadome_outline() -> Vec<Vec2> {
+    let inset = beam_inset(14);
+    waterline(
+        0.0,
+        SHIP_LENGTH_M,
+        inset,
+        inset + beam_for_deck(14),
+        55.0,
+        STERN_RADIUS_M,
+        0.65,
+    )
+}
+
 /// Ship-shaped ring. `bow_run` is the fine entry; `stern_r` is the transom quarter radius.
 fn waterline(
     x_aft: f32,
@@ -290,6 +336,7 @@ fn waterline(
     y_port: f32,
     bow_run: f32,
     stern_r: f32,
+    bow_power: f32,
 ) -> Vec<Vec2> {
     let length = (x_fore - x_aft).max(8.0);
     let beam = (y_port - y_stbd).max(4.0);
@@ -308,7 +355,7 @@ fn waterline(
         for i in 1..=BOW_SEGS {
             let t = i as f32 / BOW_SEGS as f32;
             let x = x_fore - bow * t;
-            let half_w = half * t.powf(BOW_POWER);
+            let half_w = half * t.powf(bow_power);
             v.push(Vec2::new(x, center_y - half_w));
         }
     } else {
@@ -337,7 +384,7 @@ fn waterline(
         for i in (1..BOW_SEGS).rev() {
             let t = i as f32 / BOW_SEGS as f32;
             let x = x_fore - bow * t;
-            let half_w = half * t.powf(BOW_POWER);
+            let half_w = half * t.powf(bow_power);
             v.push(Vec2::new(x, center_y + half_w));
         }
     }

@@ -24,7 +24,8 @@ pub use hull::{
     beam_for_deck, deck_hull, deck_hull_polygon, deck_hull_polygon_upper, hull_for_deck,
     point_in_polygon, point_on_deck, rect_on_deck, DeckHull, DECKHOUSE_BEAM_M, DRAFT_M,
     GANGWAY_DECK, GANGWAY_X0, GANGWAY_X1, INNER_BOTTOM_M, MACHINERY_FLOOR_M, PARK_X0, PARK_X1,
-    PARK_Y0, PARK_Y1, SHIP_BEAM_M, SHIP_LENGTH_M, UPPER_DECK_START, WATERLINE_BEAM_M,
+    PARK_Y0, PARK_Y1, PEARL_DIAMETER_M, PEARL_X, PEARL_Y, SHIP_BEAM_M, SHIP_LENGTH_M,
+    UPPER_DECK_START, WATERLINE_BEAM_M,
 };
 pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 #[cfg(not(test))]
@@ -438,4 +439,72 @@ fn lifeboat_bays() {
                 .iter()
                 .any(|point| (GANGWAY_X0..=GANGWAY_X1).contains(&point[0]))
     }));
+}
+
+#[cfg(test)]
+#[test]
+fn public_voids() {
+    let pearl = glam::Vec2::new(PEARL_X, PEARL_Y);
+    let radius = PEARL_DIAMETER_M * 0.5;
+    for deck in [5_usize, 6] {
+        assert!(!point_on_deck(deck, pearl), "deck {deck} misses the Pearl");
+        assert!(point_on_deck(
+            deck,
+            pearl + glam::Vec2::new(radius + 1.0, 0.0)
+        ));
+        for step in 0..8 {
+            let angle = step as f32 / 8.0 * std::f32::consts::TAU;
+            let inside = pearl + glam::Vec2::new(angle.cos(), angle.sin()) * (radius - 0.4);
+            assert!(
+                !point_on_deck(deck, inside),
+                "deck {deck} Pearl is not round"
+            );
+        }
+    }
+    assert!(
+        point_on_deck(4, pearl),
+        "deck 4 stays solid under the Pearl"
+    );
+    let park = glam::Vec2::new((PARK_X0 + PARK_X1) * 0.5, (PARK_Y0 + PARK_Y1) * 0.5);
+    assert!(point_on_deck(14, park));
+    let openings = [
+        (14_usize, glam::Vec2::new(45.0, 44.0)),
+        (7, glam::Vec2::new(94.0, 44.0)),
+        (16, glam::Vec2::new(152.0, 23.0)),
+        (15, glam::Vec2::new(110.0, 23.0)),
+    ];
+    for (deck, point) in openings {
+        assert!(
+            deck_hull(deck)
+                .outlines
+                .iter()
+                .any(|ring| point_in_polygon(point, ring)),
+            "deck {deck} pool tank is outside the shell"
+        );
+        assert!(
+            !point_on_deck(deck, point),
+            "deck {deck} pool tank is still deck"
+        );
+    }
+    assert!(point_on_deck(14, glam::Vec2::new(172.0, 32.5)));
+    let hull = deck_hull(14);
+    let bow = hull
+        .outlines
+        .iter()
+        .find(|ring| ring.iter().any(|point| point.x > 320.0))
+        .expect("AquaDome bow");
+    assert!(bow.iter().any(|point| point.x > 290.0));
+    assert!(point_in_polygon(glam::Vec2::new(298.0, 33.0), bow));
+    assert!(point_in_polygon(glam::Vec2::new(274.0, 24.0), bow));
+    assert!(point_in_polygon(glam::Vec2::new(322.0, 42.0), bow));
+}
+
+#[cfg(test)]
+#[test]
+fn central_park_is_open_above_its_floor() {
+    let park = glam::Vec2::new((PARK_X0 + PARK_X1) * 0.5, (PARK_Y0 + PARK_Y1) * 0.5);
+    assert!(point_on_deck(8, park));
+    assert!(!point_on_deck(9, park));
+    assert!(!point_on_deck(13, park));
+    assert!(point_on_deck(14, park));
 }
