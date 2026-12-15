@@ -15,11 +15,15 @@ struct ShipClipMaterial {
     fog: vec4<f32>,
     // xy is the hull in metres. zw is the deck-paint tile in metres.
     plan_size: vec4<f32>,
+    // xy is the shadow-grid origin. z is its span. w is the deck height.
+    shadow_domain: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var deck_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var deck_samp: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var shadow_tex: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var shadow_samp: sampler;
 
 fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
     let len2 = dot(v, v);
@@ -62,6 +66,19 @@ fn deck_pattern_weight(normal_z: f32) -> f32 {
     return (normal_z - 0.45) / 0.40;
 }
 
+fn deck_shade(world_pos: vec3<f32>, normal_z: f32) -> f32 {
+    if (normal_z <= 0.85) {
+        return 1.0;
+    }
+    let uv = (world_pos.xy - material.shadow_domain.xy) / material.shadow_domain.z;
+    // Deck n starts at n * deck height. A bias toward the next deck puts a tall
+    // prop, such as the waste stack at 2.87 m, onto the deck above.
+    let deck = i32(floor(world_pos.z / material.shadow_domain.w));
+    let layer_count = textureNumLayers(shadow_tex);
+    let layer = u32(clamp(deck, 0, layer_count - 1));
+    return textureSample(shadow_tex, shadow_samp, uv, layer).r;
+}
+
 fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
     let n = safe_normalize(world_normal);
     let to_sun = safe_normalize(material.sun.xyz);
@@ -82,6 +99,7 @@ fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) ->
     let vertical = 1.0 - abs(n.z);
     let gloss = pow(clamp(dot(n, half_dir), 0.0, 1.0), mix(16.0, 72.0, vertical));
     color = color + sun_rgb * gloss * vertical * material.eye.w;
+    color = color * deck_shade(world_pos, n.z);
     color = color + albedo * vec3<f32>(1.0, 0.78, 0.45) * lamp_gain(world_pos);
     color = color + vec3<f32>(3.2, 0.05, 0.02) * beacon_gain(world_pos);
     let distance_to_eye = length(material.eye.xyz - world_pos);
