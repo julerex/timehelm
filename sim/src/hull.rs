@@ -21,6 +21,25 @@ pub const WATERLINE_BEAM_M: f32 = 48.5;
 pub const DECKHOUSE_BEAM_M: f32 = 57.8;
 /// Bridge breadth, the widest deck. The plan origin sits on this beam.
 pub const SHIP_BEAM_M: f32 = 65.8;
+/// Loaded draught from Baird Maritime, metres above the keel.
+pub const DRAFT_M: f32 = 9.25;
+/// SOLAS II-1 regulation 9. `h = B/20` with `B` the waterline beam, not under
+/// 0.76 m, and the rule need not be taken as more than 2 m. 48.5/20 is 2.425,
+/// so the required tank-top height is 2 m.
+pub const INNER_BOTTOM_M: f32 = {
+    let height = WATERLINE_BEAM_M / 20.0;
+    if height < 0.76 {
+        0.76
+    } else if height > 2.0 {
+        2.0
+    } else {
+        height
+    }
+};
+/// Plate between the tank top and the Machinery walking surface.
+const FLOOR_PLATE_M: f32 = 0.22;
+/// Machinery walking surface, metres above the keel. The plate sits on the tank top.
+pub const MACHINERY_FLOOR_M: f32 = INNER_BOTTOM_M + FLOOR_PLATE_M;
 
 /// Beam used as the cap for a deck index. Decks 15–19 may draw a narrower outline.
 pub fn beam_for_deck(deck: usize) -> f32 {

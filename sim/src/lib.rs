@@ -19,8 +19,9 @@ pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting,
 pub use geom::{polygon_area, polygon_centroid, segment_crosses_span, shared_edge_span, EdgeSpan};
 pub use hull::{
     beam_for_deck, deck_hull, deck_hull_polygon, deck_hull_polygon_upper, hull_for_deck,
-    point_in_polygon, point_on_deck, rect_on_deck, DeckHull, DECKHOUSE_BEAM_M, PARK_X0, PARK_X1,
-    PARK_Y0, PARK_Y1, SHIP_BEAM_M, SHIP_LENGTH_M, UPPER_DECK_START, WATERLINE_BEAM_M,
+    point_in_polygon, point_on_deck, rect_on_deck, DeckHull, DECKHOUSE_BEAM_M, DRAFT_M,
+    INNER_BOTTOM_M, MACHINERY_FLOOR_M, PARK_X0, PARK_X1, PARK_Y0, PARK_Y1, SHIP_BEAM_M,
+    SHIP_LENGTH_M, UPPER_DECK_START, WATERLINE_BEAM_M,
 };
 pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 pub use layout::{DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES};
@@ -78,4 +79,19 @@ fn three_beams() {
             );
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn draft_and_inner_bottom() {
+    assert_eq!(DRAFT_M, 9.25);
+    const {
+        assert!(INNER_BOTTOM_M > 0.0);
+        assert!(INNER_BOTTOM_M < MACHINERY_FLOOR_M);
+    };
+    assert!((INNER_BOTTOM_M - 2.0).abs() < 1e-4);
+    assert_eq!(DECK_COUNT, 20);
+    assert_eq!(DECK_HEIGHT_M, 3.0);
+    assert_eq!(DECK_NAMES[0], "Machinery");
+    assert_eq!(DECK_NAMES.len(), 20);
 }

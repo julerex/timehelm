@@ -4,6 +4,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use sim::{DRAFT_M, INNER_BOTTOM_M, SHIP_BEAM_M, SHIP_LENGTH_M};
 
 /// Caps + skirt walls for a simple XY polygon extruded along **local Z** (thickness centred on z = 0).
 /// `length_m` / `beam_m` scale UVs for polygon vertices (`x` along ship, `y` across beam).
@@ -201,6 +202,68 @@ pub fn ship_hull_plate(outline: &[[f32; 2]], holes: &[Vec<[f32; 2]>]) -> Option<
     Some(mesh_from(positions, normals, uvs, colors, indices))
 }
 
+const KEEL_COLOR: [f32; 4] = [0.10, 0.10, 0.12, 1.0];
+const TANK_TOP_COLOR: [f32; 4] = [0.62, 0.66, 0.70, 1.0];
+const WATERLINE_COLOR: [f32; 4] = [0.12, 0.45, 0.82, 1.0];
+
+/// Keel, tank top, and loaded waterline, as side stripes outside the widest beam.
+/// Viewer Z is the tank top. The keel is `INNER_BOTTOM_M` below that, and the
+/// waterline is the draught above the keel.
+pub fn draft_marks_mesh() -> Option<Mesh> {
+    let mut mesh = BuiltMesh::default();
+    let marks = [
+        (-INNER_BOTTOM_M, KEEL_COLOR),
+        (-0.16, TANK_TOP_COLOR),
+        (DRAFT_M - INNER_BOTTOM_M, WATERLINE_COLOR),
+    ];
+    let rails = [(-1.15, -0.35), (SHIP_BEAM_M + 0.35, SHIP_BEAM_M + 1.15)];
+    for (z, color) in marks {
+        for (y0, y1) in rails {
+            push_box(
+                &mut mesh,
+                [4.0, y0, z - 0.08],
+                [SHIP_LENGTH_M - 4.0, y1, z + 0.08],
+                color,
+            );
+        }
+    }
+    mesh.into_mesh()
+}
+
+fn push_box(mesh: &mut BuiltMesh, min: [f32; 3], max: [f32; 3], color: [f32; 4]) {
+    let [x0, y0, z0] = min;
+    let [x1, y1, z1] = max;
+    let faces = [
+        (
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [0.0, 0.0, 1.0],
+        ),
+        (
+            [[x0, y1, z0], [x1, y1, z0], [x1, y0, z0], [x0, y0, z0]],
+            [0.0, 0.0, -1.0],
+        ),
+        (
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+            [-1.0, 0.0, 0.0],
+        ),
+        (
+            [[x1, y1, z0], [x1, y1, z1], [x1, y0, z1], [x1, y0, z0]],
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            [0.0, -1.0, 0.0],
+        ),
+        (
+            [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
+            [0.0, 1.0, 0.0],
+        ),
+    ];
+    for (quad, normal) in faces {
+        mesh.push_quad(quad, normal, color);
+    }
+}
+
 /// Vertical shell around a ring. The band sits outside the polygon, from `z0` to `z1`.
 pub fn ship_bulwark_mesh(
     rings: &[Vec<[f32; 2]>],
@@ -385,5 +448,24 @@ mod tests {
         assert!(ship_hull_plate(&outline, &holes).is_some());
         let rail = ship_bulwark_mesh(&holes, 0.0, 1.1, 0.28, [0.7, 0.8, 0.78, 1.0]);
         assert!(rail.is_some());
+    }
+
+    #[test]
+    fn draft_marks_show_keel_tank_top_and_waterline() {
+        let mesh = super::draft_marks_mesh().expect("marks");
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        else {
+            panic!("positions");
+        };
+        let keel = -INNER_BOTTOM_M;
+        let water = DRAFT_M - INNER_BOTTOM_M;
+        assert!(points.iter().any(|point| (point[2] - keel).abs() < 0.2));
+        assert!(points
+            .iter()
+            .any(|point| point[2] < 0.0 && point[2] > keel + 0.4));
+        assert!(points.iter().any(|point| (point[2] - water).abs() < 0.2));
+        assert!(points.iter().any(|point| point[1] < 0.0));
+        assert!(points.iter().any(|point| point[1] > SHIP_BEAM_M));
     }
 }
