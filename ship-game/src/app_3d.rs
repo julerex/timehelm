@@ -21,7 +21,8 @@ use crate::deck_geometry::{
 };
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::sea::{
-    animate_sea, sea_mesh, sea_skirt_mesh, SeaMaterial, SeaPlugin, SeaSurface, SharedSeaMaterial,
+    animate_sea, sea_mesh, sea_skirt_mesh, split_pool_mesh, SeaMaterial, SeaPlugin, SeaSurface,
+    SharedSeaMaterial,
 };
 use crate::shader_embed::ShipShaderEmbedPlugin;
 use crate::shared::{asset_plugin, primary_window};
@@ -637,6 +638,13 @@ fn spawn_ship_once(
     let Some(snapshot) = live.snapshot.as_ref() else {
         return;
     };
+    let sea = sea_materials.add(SeaMaterial {
+        sun: sun_uniform(sun_light_rotation()),
+        eye: Vec4::new(0.0, 0.0, 0.0, SUN_SPECULAR_GAIN),
+        time: Vec4::ZERO,
+        fog: sky_fog(),
+    });
+    commands.insert_resource(SharedSeaMaterial(sea.clone()));
     for deck in 0..DECK_COUNT {
         let rooms: Vec<&RoomView> = snapshot
             .rooms
@@ -692,7 +700,6 @@ fn spawn_ship_once(
             zone_cut_mesh(deck).map(|mesh| (mesh, floor_top)),
             corridor_runner_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             deck_fitting_mesh(&rooms).map(|mesh| (mesh, floor_top)),
-            venue_mesh(&rooms).map(|mesh| (mesh, floor_top)),
         ]
         .into_iter()
         .flatten()
@@ -705,6 +712,27 @@ fn spawn_ship_once(
                 Transform::from_xyz(0.0, 0.0, z),
                 interior,
             );
+        }
+        if let Some(mesh) = venue_mesh(&rooms) {
+            let (clip_part, pool_part) = split_pool_mesh(&mesh);
+            if let Some(clip_part) = clip_part {
+                spawn_layer(
+                    &mut commands,
+                    &mut meshes,
+                    &clip.0,
+                    clip_part,
+                    Transform::from_xyz(0.0, 0.0, floor_top),
+                    interior,
+                );
+            }
+            if let Some(pool_part) = pool_part {
+                commands.spawn((
+                    Mesh3d(meshes.add(pool_part)),
+                    MeshMaterial3d(sea.clone()),
+                    Transform::from_xyz(0.0, 0.0, floor_top),
+                    interior,
+                ));
+            }
         }
         if let Some(mesh) = (deck == LIFEBOAT_DECK).then(lifeboat_mesh).flatten() {
             spawn_layer(
@@ -742,7 +770,7 @@ fn spawn_ship_once(
         }
     }
     commands.insert_resource(CabinLamps(lamp_uniform(&snapshot.rooms)));
-    spawn_sea(&mut commands, &mut meshes, &mut sea_materials, &clip.0);
+    spawn_sea(&mut commands, &mut meshes, &sea, &clip.0);
     spawn_balconies(&mut commands, &mut meshes, &mut glass_materials);
     let now = time.elapsed_secs();
     for crew in &snapshot.crew {
@@ -767,7 +795,7 @@ fn spawn_ship_once(
 fn spawn_sea(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
-    sea_materials: &mut Assets<SeaMaterial>,
+    sea: &Handle<SeaMaterial>,
     clip: &Handle<ShipClipMaterial>,
 ) {
     let outline = deck_hull(0).outlines.into_iter().next().unwrap_or_default();
@@ -782,16 +810,9 @@ fn spawn_sea(
             },
         ));
     }
-    let handle = sea_materials.add(SeaMaterial {
-        sun: sun_uniform(sun_light_rotation()),
-        eye: Vec4::new(0.0, 0.0, 0.0, SUN_SPECULAR_GAIN),
-        time: Vec4::ZERO,
-        fog: sky_fog(),
-    });
-    commands.insert_resource(SharedSeaMaterial(handle.clone()));
     commands.spawn((
         Mesh3d(meshes.add(sea_mesh(0.0))),
-        MeshMaterial3d(handle),
+        MeshMaterial3d(sea.clone()),
         SeaSurface,
     ));
 }

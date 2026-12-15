@@ -8,7 +8,8 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use sim::{RoomKind, RoomView};
 
-const WATER: [f32; 4] = [0.12, 0.48, 0.78, 1.0];
+pub(crate) const WATER: [f32; 4] = [0.12, 0.48, 0.78, 1.0];
+pub(crate) const POOL: [f32; 4] = [0.05, 0.55, 0.62, 1.0];
 const COPING: [f32; 4] = [0.82, 0.84, 0.86, 1.0];
 const CANOPY: [f32; 4] = [0.16, 0.48, 0.22, 1.0];
 const TRUNK: [f32; 4] = [0.38, 0.26, 0.14, 1.0];
@@ -367,7 +368,7 @@ fn pool(parts: &mut Parts, rect: [f32; 4]) {
         [water[2] - water[0], water[3] - water[1]],
         0.16,
         0.28,
-        WATER,
+        POOL,
     );
 }
 
