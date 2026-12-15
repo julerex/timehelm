@@ -22,10 +22,14 @@ fn safe_normalize(v: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let n = safe_normalize(in.world_normal);
+    var n = safe_normalize(in.world_normal);
     let to_sun = safe_normalize(material.sun.xyz);
     let to_eye = material.eye.xyz - in.world_position.xyz;
     let view = safe_normalize(to_eye);
+    // The mesh faces up. From under the surface, flip so fresnel still sees the water.
+    if (dot(n, view) < 0.0) {
+        n = -n;
+    }
     let ndotv = clamp(dot(n, view), 0.0, 1.0);
     let ndotl = clamp(dot(n, to_sun), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - ndotv, 5.0);
