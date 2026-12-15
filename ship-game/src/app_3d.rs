@@ -11,8 +11,8 @@ use crate::cabin_marks::{
     door_placements, opening_width, PARTITION_HEIGHT_M,
 };
 use crate::deck_geometry::{
-    extruded_polygon_deck_mesh, procedural_deck_plan_texture_image, ship_bulwark_mesh,
-    ship_hull_plate, HULL_PLATE_HALF_THICKNESS_M,
+    draft_marks_mesh, extruded_polygon_deck_mesh, procedural_deck_plan_texture_image,
+    ship_bulwark_mesh, ship_hull_plate, HULL_PLATE_HALF_THICKNESS_M,
 };
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::shader_embed::ShipShaderEmbedPlugin;
@@ -595,6 +595,19 @@ fn spawn_ship_once(
             layer: DeckLayer::Interior,
         };
         spawn_hull(&mut commands, &mut meshes, &clip.0, deck, deck_z);
+        if deck == 0 {
+            spawn_band(
+                &mut commands,
+                &mut meshes,
+                &clip.0,
+                draft_marks_mesh(),
+                0.0,
+                DeckPart {
+                    deck: 0,
+                    layer: DeckLayer::Shell,
+                },
+            );
+        }
         if let Some(mesh) = deck_floor_mesh(&rooms) {
             spawn_layer(
                 &mut commands,
