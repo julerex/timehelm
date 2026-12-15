@@ -18,9 +18,9 @@ pub use command::{authorize, Command, Role, ViewOnly};
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
 pub use geom::{polygon_area, polygon_centroid, segment_crosses_span, shared_edge_span, EdgeSpan};
 pub use hull::{
-    deck_hull, deck_hull_polygon, deck_hull_polygon_upper, hull_for_deck, point_in_polygon,
-    point_on_deck, rect_on_deck, DeckHull, PARK_X0, PARK_X1, PARK_Y0, PARK_Y1, SHIP_BEAM_M,
-    SHIP_LENGTH_M, UPPER_DECK_START,
+    beam_for_deck, deck_hull, deck_hull_polygon, deck_hull_polygon_upper, hull_for_deck,
+    point_in_polygon, point_on_deck, rect_on_deck, DeckHull, DECKHOUSE_BEAM_M, PARK_X0, PARK_X1,
+    PARK_Y0, PARK_Y1, SHIP_BEAM_M, SHIP_LENGTH_M, UPPER_DECK_START, WATERLINE_BEAM_M,
 };
 pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 pub use layout::{DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES};
@@ -33,3 +33,49 @@ pub use world::{
     allocate_power, CrewMember, Crop, Deck, Door, Job, MemoryStore, PowerReport, Room, Station,
     Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,
 };
+
+#[cfg(test)]
+#[test]
+fn three_beams() {
+    assert_eq!(WATERLINE_BEAM_M, 48.5);
+    assert_eq!(DECKHOUSE_BEAM_M, 57.8);
+    assert_eq!(SHIP_BEAM_M, 65.8);
+    assert_eq!(beam_for_deck(0), WATERLINE_BEAM_M);
+    assert_eq!(beam_for_deck(1), WATERLINE_BEAM_M);
+    assert_eq!(beam_for_deck(12), SHIP_BEAM_M);
+    let upper = deck_hull_polygon_upper();
+    let upper_width = upper.iter().map(|point| point.y).fold(f32::MIN, f32::max)
+        - upper.iter().map(|point| point.y).fold(f32::MAX, f32::min);
+    assert!(
+        (upper_width - DECKHOUSE_BEAM_M).abs() < 0.05,
+        "cabin outline is {upper_width} m wide"
+    );
+    for deck in 2..DECK_COUNT {
+        if deck == 12 {
+            continue;
+        }
+        assert_eq!(beam_for_deck(deck), DECKHOUSE_BEAM_M);
+    }
+    for deck in 0..DECK_COUNT {
+        for outline in &deck_hull(deck).outlines {
+            let min_y = outline.iter().map(|point| point.y).fold(f32::MAX, f32::min);
+            let max_y = outline.iter().map(|point| point.y).fold(f32::MIN, f32::max);
+            let width = max_y - min_y;
+            assert!(
+                width <= beam_for_deck(deck) + 0.05,
+                "deck {deck} outline is {width} m wide"
+            );
+        }
+    }
+    let built = layout::build_ship().expect("rooms inside the hull");
+    for room in &built.rooms {
+        for point in &room.polygon {
+            assert!(
+                point_on_deck(room.deck as usize, glam::Vec2::new(point[0], point[1])),
+                "{} on deck {} is outside the hull",
+                room.name,
+                room.deck
+            );
+        }
+    }
+}
