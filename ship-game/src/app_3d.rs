@@ -6,6 +6,10 @@
 //! Camera actions live in a leafwing action map. Press K for the keymap.
 //! Interaction actions are registered and left unbound.
 
+use crate::balcony_glass::{
+    balcony_glass_mesh, glass_cut_z, glass_material, sync_glass, GlassMaterial, GlassPlugin,
+    SharedGlassMaterial,
+};
 use crate::cabin_marks::{
     bulkhead_mesh, corridor_runner_mesh, deck_fitting_mesh, door_frame_mesh, door_leaf_mesh,
     door_placements, opening_width, PARTITION_HEIGHT_M,
@@ -357,6 +361,7 @@ pub fn run_app_3d() {
         .add_plugins(ShipShaderEmbedPlugin)
         .add_plugins(MaterialPlugin::<ShipClipMaterial>::default())
         .add_plugins(SeaPlugin)
+        .add_plugins(GlassPlugin)
         .add_plugins(InputManagerPlugin::<ViewerAction>::default())
         .insert_resource(start_inbox())
         .init_resource::<LiveWorld>()
@@ -397,7 +402,9 @@ pub fn run_app_3d() {
         )
         .add_systems(
             Update,
-            animate_sea.after(spawn_ship_once).after(apply_camera),
+            (animate_sea, sync_glass)
+                .after(spawn_ship_once)
+                .after(apply_camera),
         )
         .add_systems(
             Update,
@@ -608,12 +615,13 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
 
 #[allow(
     clippy::too_many_arguments,
-    reason = "the sea material is spawned with the ship, beside the existing clip handle"
+    reason = "the sea and balcony glass are spawned with the ship, beside the existing clip handle"
 )]
 fn spawn_ship_once(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut sea_materials: ResMut<Assets<SeaMaterial>>,
+    mut glass_materials: ResMut<Assets<GlassMaterial>>,
     clip: Option<Res<SharedClipMaterial>>,
     live: Res<LiveWorld>,
     mut spawned: ResMut<ShipSpawned>,
@@ -735,6 +743,7 @@ fn spawn_ship_once(
     }
     commands.insert_resource(CabinLamps(lamp_uniform(&snapshot.rooms)));
     spawn_sea(&mut commands, &mut meshes, &mut sea_materials, &clip.0);
+    spawn_balconies(&mut commands, &mut meshes, &mut glass_materials);
     let now = time.elapsed_secs();
     for crew in &snapshot.crew {
         let pos = crew_pos(crew);
@@ -784,6 +793,33 @@ fn spawn_sea(
         Mesh3d(meshes.add(sea_mesh(0.0))),
         MeshMaterial3d(handle),
         SeaSurface,
+    ));
+}
+
+fn spawn_balconies(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    glass_materials: &mut Assets<GlassMaterial>,
+) {
+    let mut decks = Vec::new();
+    for deck in 5u8..=14 {
+        let floor = f32::from(deck) * DECK_HEIGHT_M + FLOOR_THICKNESS_M;
+        for outline in deck_hull(usize::from(deck)).outlines {
+            decks.push((floor, outline));
+        }
+    }
+    let Some(mesh) = balcony_glass_mesh(&decks) else {
+        return;
+    };
+    let handle = glass_materials.add(glass_material());
+    commands.insert_resource(SharedGlassMaterial(handle.clone()));
+    commands.spawn((
+        Mesh3d(meshes.add(mesh)),
+        MeshMaterial3d(handle),
+        DeckPart {
+            deck: 5,
+            layer: DeckLayer::Shell,
+        },
     ));
 }
 
@@ -1107,13 +1143,21 @@ fn sync_clip(
     deck: Res<CurrentDeck>,
     active: Res<ActiveBeacon>,
     shared: Option<Res<SharedClipMaterial>>,
+    glass: Option<Res<SharedGlassMaterial>>,
     cabin_lamps: Option<Res<CabinLamps>>,
     mut shadow_sun: ResMut<ShadowSun>,
     mut materials: ResMut<Assets<ShipClipMaterial>>,
+    mut glass_materials: ResMut<Assets<GlassMaterial>>,
     mut images: ResMut<Assets<Image>>,
     lights: Query<&Transform, With<DirectionalLight>>,
     cameras: Query<&Transform, With<GameCamera3d>>,
 ) {
+    let cut = cut_z(deck.0);
+    if let Some(glass) = &glass {
+        if let Some(pane) = glass_materials.get_mut(&glass.0) {
+            pane.clip.x = cut;
+        }
+    }
     let Some(shared) = shared else {
         return;
     };
@@ -1121,7 +1165,7 @@ fn sync_clip(
         return;
     };
     let mut clip_data = material.clip_data;
-    clip_data.x = cut_z(deck.0);
+    clip_data.x = cut;
     let sun = if let Ok(light) = lights.single() {
         sun_uniform(light.rotation)
     } else {
@@ -1841,7 +1885,7 @@ fn sample_crew(body: &CrewBody, now: f32) -> Vec3 {
 }
 
 fn cut_z(deck: usize) -> f32 {
-    (deck as f32 + 1.0) * DECK_HEIGHT_M - 0.08
+    glass_cut_z(deck)
 }
 
 /// Centre of the closing plate, just under the top of the outer wall.
