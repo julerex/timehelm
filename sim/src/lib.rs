@@ -158,4 +158,19 @@ fn balcony_berth_area() {
         })
     };
     assert!(suite_on(15) && suite_on(16) && suite_on(17));
+    let room = |id: u32| built.rooms.iter().find(|room| room.id == id);
+    for door in &built.doors {
+        let (Some(from), Some(to)) = (room(door.from_room), room(door.to_room)) else {
+            continue;
+        };
+        let into_atrium = |name: &str| name.contains("atrium");
+        assert!(
+            !(from.kind == RoomKind::Berth && into_atrium(&to.name)
+                || to.kind == RoomKind::Berth && into_atrium(&from.name)),
+            "{} on deck {} doors into {}",
+            from.name,
+            from.deck,
+            to.name
+        );
+    }
 }

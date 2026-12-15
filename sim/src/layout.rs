@@ -1185,15 +1185,25 @@ fn past_head(x0: f32, x1: f32) -> Option<f32> {
     jump
 }
 
+fn shares_atrium_edge(x0: f32, x1: f32) -> bool {
+    const CLEAR: f32 = 0.85;
+    (x0 - AFT_X1).abs() < CLEAR
+        || (x1 - AFT_X1).abs() < CLEAR
+        || (x0 - FWD_X0).abs() < CLEAR
+        || (x1 - FWD_X0).abs() < CLEAR
+}
+
 fn park_berths(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, y0: f32, y1: f32) {
     let width = PARK_BERTH_M2 / PARK_DEPTH_M;
     let step = width + 1.25;
     let mut x = x0;
     while x + width <= x1 {
-        let _ = try_add(
-            drafts,
-            room(deck, RoomKind::Berth, "Park cabin", x, y0, x + width, y1),
-        );
+        if !shares_atrium_edge(x, x + width) {
+            let _ = try_add(
+                drafts,
+                room(deck, RoomKind::Berth, "Park cabin", x, y0, x + width, y1),
+            );
+        }
         x += step;
     }
 }
