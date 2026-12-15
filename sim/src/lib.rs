@@ -315,3 +315,89 @@ fn cores_stack() {
         .filter(|room| room.name == "Escalator")
         .all(|room| room.kind != RoomKind::Stair));
 }
+
+#[cfg(test)]
+#[test]
+fn machinery_block() {
+    let built = layout::build_ship().expect("layout");
+    let span = |room: &Room| {
+        let min_x = room
+            .polygon
+            .iter()
+            .map(|point| point[0])
+            .fold(f32::MAX, f32::min);
+        let max_x = room
+            .polygon
+            .iter()
+            .map(|point| point[0])
+            .fold(f32::MIN, f32::max);
+        (min_x, max_x)
+    };
+    let engines: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Engine")
+        .collect();
+    assert_eq!(engines.len(), 6);
+    assert!(engines.iter().all(|room| {
+        let (x0, x1) = span(room);
+        room.deck == 0 && x0 >= 90.0 && x1 <= 160.0
+    }));
+    let tanks: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.deck == 0 && room.name == "LNG tank")
+        .collect();
+    assert_eq!(tanks.len(), 2);
+    assert!(tanks.iter().all(|room| {
+        let (x0, x1) = span(room);
+        (x1 - x0 - 27.0).abs() < 0.5
+            && built
+                .rooms
+                .iter()
+                .any(|other| other.deck == 1 && other.name == "LNG tank" && span(other) == (x0, x1))
+    }));
+    assert_eq!(
+        built
+            .rooms
+            .iter()
+            .filter(|room| room.name == "Pod" && room.deck == 0)
+            .count(),
+        3
+    );
+    let thrusters: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Thruster")
+        .collect();
+    assert_eq!(thrusters.len(), 5);
+    assert!(thrusters.iter().all(|room| {
+        let (x0, _) = span(room);
+        room.deck == 0 && x0 > 160.0
+    }));
+    assert!(built
+        .rooms
+        .iter()
+        .any(|room| room.deck == 0 && room.name == "Switchgear"));
+    assert!(built
+        .rooms
+        .iter()
+        .any(|room| room.deck == 1 && room.name == "Wastewater and incinerator"));
+    let gas_cut = TRANSVERSE_CUTS_M
+        .into_iter()
+        .find(|cut| *cut > 111.0)
+        .unwrap_or(113.3405);
+    assert!(built.rooms.iter().any(|room| {
+        room.deck == 0
+            && room.name == "Gas plant space"
+            && span(room).0 >= gas_cut - 0.05
+            && span(room).1 > gas_cut
+    }));
+    assert_eq!(world::SOLAR_KW, 90.0);
+    let shell = (SHIP_BEAM_M - WATERLINE_BEAM_M) * 0.5;
+    assert!(
+        !point_on_deck(0, glam::Vec2::new(56.0, shell + 1.0)),
+        "shore recess should break the shell"
+    );
+    assert!(point_on_deck(0, glam::Vec2::new(40.0, shell + 1.0)));
+}

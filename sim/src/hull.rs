@@ -81,14 +81,47 @@ pub fn deck_hull_polygon() -> Vec<Vec2> {
 
 fn full_outline(deck: usize) -> Vec<Vec2> {
     let inset = beam_inset(deck);
-    waterline(
+    let mut ring = waterline(
         0.0,
         SHIP_LENGTH_M,
         inset,
         inset + beam_for_deck(deck),
         BOW_RUN_M,
         STERN_RADIUS_M,
-    )
+    );
+    if deck == 0 {
+        notch_shore_connection(&mut ring);
+    }
+    ring
+}
+
+/// Starboard bite on the machinery shell for the shore power cable.
+fn notch_shore_connection(points: &mut Vec<Vec2>) {
+    const X0: f32 = 50.0;
+    const X1: f32 = 62.0;
+    const DEPTH: f32 = 2.4;
+    let count = points.len();
+    for index in 0..count {
+        let start = points[index];
+        let end = points[(index + 1) % count];
+        let straight = (start.y - end.y).abs() < 0.05 && start.y < 20.0;
+        let covers = start.x.min(end.x) <= X0 && start.x.max(end.x) >= X1;
+        if !straight || !covers {
+            continue;
+        }
+        let y = start.y;
+        let (fore, aft) = if start.x > end.x { (X1, X0) } else { (X0, X1) };
+        points.splice(
+            index + 1..index + 1,
+            [
+                Vec2::new(fore, y),
+                Vec2::new(fore, y + DEPTH),
+                Vec2::new(aft, y + DEPTH),
+                Vec2::new(aft, y),
+            ],
+        );
+        return;
+    }
 }
 
 /// Outer boundary of a cabin deck (deckhouse beam). The park opening is a hole, not a bite out of this ring.
