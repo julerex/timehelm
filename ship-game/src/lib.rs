@@ -4,6 +4,7 @@ mod app_3d;
 mod cabin_marks;
 mod deck_geometry;
 mod lamps;
+mod sea;
 mod shader_embed;
 mod shared;
 mod sky;
