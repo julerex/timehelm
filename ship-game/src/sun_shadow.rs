@@ -180,6 +180,19 @@ fn bounds(hull: &DeckHull) -> Option<(Vec2, Vec2)> {
     any.then_some((min, max))
 }
 
+/// Deck layer for a world height. The clip shader uses the same rule.
+/// Deck n occupies `[n * deck_height, (n + 1) * deck_height)`.
+#[cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        reason = "the clip shader repeats this layer rule; the test locks the tall-prop boundary"
+    )
+)]
+pub fn shadow_layer(z: f32, deck_height_m: f32) -> i32 {
+    (z / deck_height_m).floor() as i32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +231,11 @@ mod tests {
         );
         assert!(field.domain.z > SHIP_LENGTH_M);
         assert!(field.domain.w > 0.0);
+    }
+
+    #[test]
+    fn tall_prop_stays_on_its_deck() {
+        assert_eq!(shadow_layer(2.87, DECK_HEIGHT_M), 0);
+        assert_eq!(shadow_layer(DECK_HEIGHT_M, DECK_HEIGHT_M), 1);
     }
 }

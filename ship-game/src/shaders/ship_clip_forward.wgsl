@@ -71,7 +71,9 @@ fn deck_shade(world_pos: vec3<f32>, normal_z: f32) -> f32 {
         return 1.0;
     }
     let uv = (world_pos.xy - material.shadow_domain.xy) / material.shadow_domain.z;
-    let deck = i32(floor(world_pos.z / material.shadow_domain.w + 0.05));
+    // Deck n starts at n * deck height. A bias toward the next deck puts a tall
+    // prop, such as the waste stack at 2.87 m, onto the deck above.
+    let deck = i32(floor(world_pos.z / material.shadow_domain.w));
     let layer_count = textureNumLayers(shadow_tex);
     let layer = u32(clamp(deck, 0, layer_count - 1));
     return textureSample(shadow_tex, shadow_samp, uv, layer).r;
