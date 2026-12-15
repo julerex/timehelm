@@ -391,7 +391,10 @@ fn machinery(drafts: &mut Vec<Draft>) -> Result<(), String> {
             0,
             RoomKind::FuelStore,
             "Gas plant space",
-            112.0,
+            TRANSVERSE_CUTS_M
+                .into_iter()
+                .find(|cut| *cut > 111.0)
+                .unwrap_or(113.3405),
             36.0,
             155.0,
             52.6,

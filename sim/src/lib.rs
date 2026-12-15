@@ -383,10 +383,16 @@ fn machinery_block() {
         .rooms
         .iter()
         .any(|room| room.deck == 1 && room.name == "Wastewater and incinerator"));
-    assert!(built
-        .rooms
-        .iter()
-        .any(|room| room.deck == 0 && room.name == "Gas plant space"));
+    let gas_cut = TRANSVERSE_CUTS_M
+        .into_iter()
+        .find(|cut| *cut > 111.0)
+        .unwrap_or(113.3405);
+    assert!(built.rooms.iter().any(|room| {
+        room.deck == 0
+            && room.name == "Gas plant space"
+            && span(room).0 >= gas_cut - 0.05
+            && span(room).1 > gas_cut
+    }));
     assert_eq!(world::SOLAR_KW, 90.0);
     let shell = (SHIP_BEAM_M - WATERLINE_BEAM_M) * 0.5;
     assert!(
