@@ -17,9 +17,11 @@ use crate::deck_geometry::{
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::shader_embed::ShipShaderEmbedPlugin;
 use crate::shared::{asset_plugin, primary_window};
+use crate::sky::{sky_cubemap_image, sky_fog, skybox_brightness};
 use crate::venue_props::{lifeboat_mesh, venue_mesh, LIFEBOAT_DECK};
 use crate::viewer_net::{drain_inbox, start_inbox, LiveWorld};
 use bevy::camera::ScalingMode;
+use bevy::core_pipeline::Skybox;
 use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::pbr::{Material, MaterialPlugin, MeshMaterial3d};
@@ -299,6 +301,9 @@ struct ShipClipMaterial {
     /// `.xyz` = beacon position (m). `.w` = radius (m). Zero radius marks it off.
     #[uniform(0)]
     beacon: Vec4,
+    /// `.xyz` = linear horizon from [`sky_fog`]. `.w` = fog density.
+    #[uniform(0)]
+    fog: Vec4,
     #[texture(1)]
     #[sampler(2)]
     deck_pattern: Handle<Image>,
@@ -400,6 +405,7 @@ fn setup(
     deck: Res<CurrentDeck>,
 ) {
     let deck_pattern = images.add(procedural_deck_plan_texture_image());
+    let sky = images.add(sky_cubemap_image());
     let sun_rotation = sun_light_rotation();
     let clip_handle = materials.add(ShipClipMaterial {
         clip_data: Vec4::new(cut_z(deck.0), 0.0, 0.0, 0.0),
@@ -407,6 +413,7 @@ fn setup(
         eye: eye_uniform(Vec3::ZERO),
         lamps: [Vec4::ZERO; LAMP_LIMIT],
         beacon: Vec4::ZERO,
+        fog: sky_fog(),
         deck_pattern,
     });
     commands.insert_resource(SharedClipMaterial(clip_handle));
@@ -427,6 +434,11 @@ fn setup(
             ..default()
         },
         Transform::default(),
+        Skybox {
+            image: sky,
+            brightness: skybox_brightness(),
+            rotation: Quat::IDENTITY,
+        },
         GameCamera3d,
     ));
     let ui_camera = commands
@@ -1057,6 +1069,7 @@ fn sync_clip(
     material.eye = eye;
     material.lamps = lamps;
     material.beacon = beacon;
+    material.fog = sky_fog();
 }
 
 fn sun_light_rotation() -> Quat {

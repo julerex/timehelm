@@ -6,6 +6,7 @@ mod deck_geometry;
 mod lamps;
 mod shader_embed;
 mod shared;
+mod sky;
 mod venue_props;
 mod viewer_net;
 

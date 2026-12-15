@@ -11,6 +11,8 @@ struct ShipClipMaterial {
     lamps: array<vec4<f32>, 8>,
     // Target beacon. xyz is the position in metres, w is the radius. w <= 0 is off.
     beacon: vec4<f32>,
+    // xyz is the horizon colour from sky_rgba(0), in linear space. w is fog density.
+    fog: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
@@ -69,7 +71,9 @@ fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) ->
     color = color + sun_rgb * gloss * vertical * material.eye.w;
     color = color + albedo * vec3<f32>(1.0, 0.78, 0.45) * lamp_gain(world_pos);
     color = color + vec3<f32>(3.2, 0.05, 0.02) * beacon_gain(world_pos);
-    return color;
+    let distance_to_eye = length(material.eye.xyz - world_pos);
+    let fog_mix = 1.0 - exp(-material.fog.w * distance_to_eye);
+    return mix(color, material.fog.rgb, fog_mix);
 }
 
 @fragment
