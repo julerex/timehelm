@@ -5,8 +5,8 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
 use sim::{
-    Activity, CrewMember, Crop, Deck, Department, Door, Good, Job, PowerReport, RecipeId, Room,
-    Skill, Station, Stock, World,
+    Activity, CrewMember, Crop, Deck, Department, Door, DoorClass, Good, Job, PowerReport,
+    RecipeId, Room, Skill, Station, Stock, World,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::time::Duration;
@@ -562,6 +562,7 @@ fn decode_world(stored: StoredWorld) -> anyhow::Result<World> {
                 id: door.id as u32,
                 from_room: door.from_room as u32,
                 to_room: door.to_room as u32,
+                class: DoorClass::B,
             })
             .collect(),
         stations: stored

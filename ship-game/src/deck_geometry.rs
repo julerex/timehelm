@@ -4,7 +4,9 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use sim::{DRAFT_M, INNER_BOTTOM_M, SHIP_BEAM_M, SHIP_LENGTH_M};
+use sim::{
+    DRAFT_M, INNER_BOTTOM_M, LONGITUDINAL_CUT_M, SHIP_BEAM_M, SHIP_LENGTH_M, TRANSVERSE_CUTS_M,
+};
 
 /// Caps + skirt walls for a simple XY polygon extruded along **local Z** (thickness centred on z = 0).
 /// `length_m` / `beam_m` scale UVs for polygon vertices (`x` along ship, `y` across beam).
@@ -209,6 +211,27 @@ const WATERLINE_COLOR: [f32; 4] = [0.12, 0.45, 0.82, 1.0];
 /// Keel, tank top, and loaded waterline, as side stripes outside the widest beam.
 /// Viewer Z is the tank top. The keel is `INNER_BOTTOM_M` below that, and the
 /// waterline is the draught above the keel.
+/// A-60 bulkhead lines, drawn on the plan heavier than a cabin door.
+pub fn zone_cut_mesh() -> Option<Mesh> {
+    let mut mesh = BuiltMesh::default();
+    let color = [0.45, 0.08, 0.06, 1.0];
+    for cut in TRANSVERSE_CUTS_M {
+        push_box(
+            &mut mesh,
+            [cut - 0.18, 0.0, 0.02],
+            [cut + 0.18, SHIP_BEAM_M, 0.1],
+            color,
+        );
+    }
+    push_box(
+        &mut mesh,
+        [0.0, LONGITUDINAL_CUT_M - 0.18, 0.02],
+        [SHIP_LENGTH_M, LONGITUDINAL_CUT_M + 0.18, 0.1],
+        color,
+    );
+    mesh.into_mesh()
+}
+
 pub fn draft_marks_mesh() -> Option<Mesh> {
     let mut mesh = BuiltMesh::default();
     let marks = [

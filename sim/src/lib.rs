@@ -13,6 +13,7 @@ mod layout;
 mod proto;
 mod recipes;
 mod world;
+mod zones;
 
 pub use command::{authorize, Command, Role, ViewOnly};
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
@@ -31,8 +32,11 @@ pub use proto::{
 };
 pub use recipes::{recipe, Recipe, RecipeId, ENVIRONMENTAL_SINK, ENVIRONMENTAL_SOURCE};
 pub use world::{
-    allocate_power, CrewMember, Crop, Deck, Door, Job, MemoryStore, PowerReport, Room, Station,
-    Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,
+    allocate_power, CrewMember, Crop, Deck, Door, DoorClass, Job, MemoryStore, PowerReport, Room,
+    Station, Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,
+};
+pub use zones::{
+    on_zone_cut, zone_of, zones, Zone, BULKHEAD_DECK, LONGITUDINAL_CUT_M, TRANSVERSE_CUTS_M,
 };
 
 #[cfg(test)]
@@ -173,4 +177,82 @@ fn balcony_berth_area() {
             to.name
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn zone_limits() {
+    use crate::kinds::RoomKind;
+
+    let cells = zones();
+    assert!(!cells.is_empty());
+    for cell in &cells {
+        let length = cell.x1 - cell.x0;
+        let width = cell.y1 - cell.y0;
+        assert!(length <= 48.0, "zone length {length}");
+        assert!(width <= 48.0, "zone width {width}");
+        assert!(length * width <= 1600.0, "zone area {}", length * width);
+    }
+    let below: Vec<_> = (0..BULKHEAD_DECK).map(|_| TRANSVERSE_CUTS_M).collect();
+    assert!(below.windows(2).all(|pair| pair[0] == pair[1]));
+    assert_eq!(TRANSVERSE_CUTS_M, below[0]);
+
+    let built = layout::build_ship().expect("layout");
+    for room in built
+        .rooms
+        .iter()
+        .filter(|room| room.kind == RoomKind::Berth)
+    {
+        let min_x = room
+            .polygon
+            .iter()
+            .map(|point| point[0])
+            .fold(f32::MAX, f32::min);
+        let max_x = room
+            .polygon
+            .iter()
+            .map(|point| point[0])
+            .fold(f32::MIN, f32::max);
+        let min_y = room
+            .polygon
+            .iter()
+            .map(|point| point[1])
+            .fold(f32::MAX, f32::min);
+        let max_y = room
+            .polygon
+            .iter()
+            .map(|point| point[1])
+            .fold(f32::MIN, f32::max);
+        for cut in TRANSVERSE_CUTS_M {
+            assert!(
+                !(min_x < cut && max_x > cut),
+                "{} on deck {} crosses x {cut}",
+                room.name,
+                room.deck
+            );
+        }
+        assert!(
+            !(min_y < LONGITUDINAL_CUT_M && max_y > LONGITUDINAL_CUT_M),
+            "{} on deck {} crosses the spine cut",
+            room.name,
+            room.deck
+        );
+    }
+    assert!(built.doors.iter().any(|door| door.class == DoorClass::A60));
+    let cabin = built
+        .rooms
+        .iter()
+        .find(|room| room.name == "Cabin")
+        .expect("cabin");
+    let alley = built.doors.iter().any(|door| {
+        let other = if door.from_room == cabin.id {
+            door.to_room
+        } else if door.to_room == cabin.id {
+            door.from_room
+        } else {
+            return false;
+        };
+        door.class == DoorClass::B && built.rooms[other as usize].name.contains("alley")
+    });
+    assert!(alley, "a cabin door off the cut stays class B");
 }
