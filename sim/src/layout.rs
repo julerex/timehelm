@@ -22,7 +22,10 @@ use crate::cores::{
     FWD_STAIR,
 };
 use crate::geom::{rect_polygon, shared_edge_span};
-use crate::hull::{rect_on_deck, DECKHOUSE_BEAM_M, SHIP_BEAM_M, WATERLINE_BEAM_M};
+use crate::hull::{
+    rect_on_deck, DECKHOUSE_BEAM_M, PEARL_DIAMETER_M, PEARL_X, PEARL_Y, SHIP_BEAM_M,
+    WATERLINE_BEAM_M,
+};
 use crate::kinds::RoomKind;
 use crate::recipes::RecipeId;
 use crate::world::{Deck, Door, DoorClass, Room, Station};
@@ -687,7 +690,7 @@ fn dining_deck(drafts: &mut Vec<Draft>, lower: bool) -> Result<(), String> {
 
 fn promenade(drafts: &mut Vec<Draft>, upper: bool) -> Result<(), String> {
     let deck = if upper { 6 } else { 5 };
-    wide_public(drafts, deck, "Royal Promenade", AFT_X1, FWD_X0)?;
+    pearl_frame(drafts, deck, "Royal Promenade", AFT_X1, FWD_X0)?;
     if upper {
         must(
             drafts,
@@ -1074,6 +1077,40 @@ fn tower_landings(drafts: &mut Vec<Draft>, deck: u8, name: &'static str) -> Resu
         drafts,
         room(deck, RoomKind::Corridor, name, AFT_X1, 22.0, 102.0, 46.0),
     )
+}
+
+/// Four rectangles around the 15 m Pearl so the opening stays centered and the floor stops short of it.
+fn pearl_frame(
+    drafts: &mut Vec<Draft>,
+    deck: u8,
+    name: &'static str,
+    x0: f32,
+    x1: f32,
+) -> Result<(), String> {
+    let gap = PEARL_DIAMETER_M * 0.5 + 1.0;
+    let hx0 = PEARL_X - gap;
+    let hx1 = PEARL_X + gap;
+    let hy0 = PEARL_Y - gap;
+    let hy1 = PEARL_Y + gap;
+    let y0 = 18.0;
+    let y1 = 47.0;
+    must(
+        drafts,
+        room(deck, RoomKind::Corridor, name, x0, y0, hx0, y1),
+    )?;
+    must(
+        drafts,
+        room(deck, RoomKind::Corridor, name, hx1, y0, x1, y1),
+    )?;
+    must(
+        drafts,
+        room(deck, RoomKind::Corridor, name, hx0, y0, hx1, hy0),
+    )?;
+    must(
+        drafts,
+        room(deck, RoomKind::Corridor, name, hx0, hy1, hx1, y1),
+    )?;
+    Ok(())
 }
 
 fn wide_public(
