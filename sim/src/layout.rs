@@ -21,7 +21,8 @@ use crate::geom::{rect_polygon, shared_edge_span};
 use crate::hull::{rect_on_deck, SHIP_BEAM_M, WATERLINE_BEAM_M};
 use crate::kinds::RoomKind;
 use crate::recipes::RecipeId;
-use crate::world::{Deck, Door, Room, Station};
+use crate::world::{Deck, Door, DoorClass, Room, Station};
+use crate::zones::{zone_of, TRANSVERSE_CUTS_M};
 
 pub const DECK_COUNT: usize = 20;
 pub const DECK_HEIGHT_M: f32 = 3.0;
@@ -101,6 +102,9 @@ pub fn build_ship() -> Result<BuiltShip, String> {
     for deck in 0..DECK_COUNT {
         build_deck(&mut drafts, deck as u8)?;
     }
+    // Zone cuts become shared walls. Stairs keep one footprint so the shaft
+    // still lines up, and berths already sit between the cuts.
+    partition_at_zone_cuts(&mut drafts);
 
     let rooms = drafts
         .iter()
@@ -1322,6 +1326,7 @@ fn doors_for(drafts: &[Draft]) -> Vec<Door> {
                         id,
                         from_room: *left as u32,
                         to_room: *right as u32,
+                        class: door_class(&drafts[*left], &drafts[*right]),
                     });
                     id += 1;
                 }
@@ -1343,12 +1348,84 @@ fn doors_for(drafts: &[Draft]) -> Vec<Door> {
                     id,
                     from_room: *left as u32,
                     to_room: *right as u32,
+                    class: door_class(from, to),
                 });
                 id += 1;
             }
         }
     }
     doors
+}
+
+fn door_class(a: &Draft, b: &Draft) -> DoorClass {
+    let left = zone_of((a.x0 + a.x1) * 0.5, (a.y0 + a.y1) * 0.5);
+    let right = zone_of((b.x0 + b.x1) * 0.5, (b.y0 + b.y1) * 0.5);
+    if left == right {
+        DoorClass::B
+    } else {
+        DoorClass::A60
+    }
+}
+
+/// Alleys and the machinery block take a wall at each cut. The spine and the
+/// promenade stay one room so a watch can still walk farther than one step.
+fn cut_becomes_a_wall(draft: &Draft) -> bool {
+    if matches!(
+        draft.kind,
+        RoomKind::Stair | RoomKind::Berth | RoomKind::Fishing
+    ) {
+        return false;
+    }
+    let alley = draft.y1 - draft.y0 < 3.0 && draft.x1 - draft.x0 > 48.0;
+    let machinery = matches!(
+        draft.kind,
+        RoomKind::Engineering | RoomKind::Electrical | RoomKind::FuelStore
+    );
+    alley || machinery
+}
+
+/// Split rooms the zone cuts pass through, so the cut is a shared wall.
+fn partition_at_zone_cuts(drafts: &mut Vec<Draft>) {
+    let mut parted = Vec::with_capacity(drafts.len());
+    for draft in drafts.drain(..) {
+        if !cut_becomes_a_wall(&draft) {
+            parted.push(draft);
+            continue;
+        }
+        parted.extend(split_on_cuts(draft));
+    }
+    *drafts = parted;
+}
+
+fn split_on_cuts(draft: Draft) -> Vec<Draft> {
+    let mut bounds = vec![draft.x0];
+    for cut in TRANSVERSE_CUTS_M {
+        if cut > draft.x0 + 0.05 && cut < draft.x1 - 0.05 {
+            bounds.push(cut);
+        }
+    }
+    bounds.push(draft.x1);
+    let mut spans: Vec<(f32, f32)> = bounds.windows(2).map(|span| (span[0], span[1])).collect();
+    let mut index = 0;
+    while index < spans.len() {
+        if spans[index].1 - spans[index].0 >= 2.0 {
+            index += 1;
+            continue;
+        }
+        if index + 1 < spans.len() {
+            spans[index + 1].0 = spans[index].0;
+            spans.remove(index);
+        } else if index > 0 {
+            spans[index - 1].1 = spans[index].1;
+            spans.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+    spans
+        .into_iter()
+        .map(|(x0, x1)| Draft { x0, x1, ..draft })
+        .collect()
 }
 
 fn shares_edge(a: &Draft, b: &Draft) -> bool {

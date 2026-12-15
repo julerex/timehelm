@@ -12,7 +12,7 @@ use crate::cabin_marks::{
 };
 use crate::deck_geometry::{
     draft_marks_mesh, extruded_polygon_deck_mesh, procedural_deck_plan_texture_image,
-    ship_bulwark_mesh, ship_hull_plate, HULL_PLATE_HALF_THICKNESS_M,
+    ship_bulwark_mesh, ship_hull_plate, zone_cut_mesh, HULL_PLATE_HALF_THICKNESS_M,
 };
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::shader_embed::ShipShaderEmbedPlugin;
@@ -631,6 +631,7 @@ fn spawn_ship_once(
         for (mesh, z) in [
             bulkhead_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             door_frame_mesh(&rooms).map(|mesh| (mesh, floor_top)),
+            zone_cut_mesh(deck).map(|mesh| (mesh, floor_top)),
             corridor_runner_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             deck_fitting_mesh(&rooms).map(|mesh| (mesh, floor_top)),
             venue_mesh(&rooms).map(|mesh| (mesh, floor_top)),

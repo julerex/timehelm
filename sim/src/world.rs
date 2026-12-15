@@ -69,11 +69,23 @@ pub struct Room {
     pub polygon: Vec<[f32; 2]>,
 }
 
+/// SOLAS door rating. A door between main vertical zones is A-60. Saved worlds
+/// that omit the field load as class B.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum DoorClass {
+    #[default]
+    B,
+    #[serde(rename = "A-60")]
+    A60,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Door {
     pub id: u32,
     pub from_room: u32,
     pub to_room: u32,
+    #[serde(default)]
+    pub class: DoorClass,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

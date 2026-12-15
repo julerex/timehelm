@@ -6,8 +6,8 @@
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use sim::{
-    cabin_fittings, polygon_centroid, shared_edge_span, EdgeSpan, Fitting, FittingKind, RoomKind,
-    RoomView,
+    cabin_fittings, on_zone_cut, polygon_centroid, shared_edge_span, EdgeSpan, Fitting,
+    FittingKind, RoomKind, RoomView,
 };
 
 pub const DOOR_COLOR: [f32; 4] = [0.86, 0.83, 0.76, 1.0];
@@ -19,6 +19,7 @@ pub const RUNNER_COLOR: [f32; 4] = [0.48, 0.14, 0.16, 1.0];
 const PANEL_COLOR: [f32; 4] = [0.75, 0.71, 0.63, 1.0];
 const HANDLE_COLOR: [f32; 4] = [0.42, 0.38, 0.32, 1.0];
 const FRAME_COLOR: [f32; 4] = [0.30, 0.26, 0.22, 1.0];
+const A60_FRAME_COLOR: [f32; 4] = [0.55, 0.07, 0.05, 1.0];
 const SILL_COLOR: [f32; 4] = [0.22, 0.20, 0.18, 1.0];
 const WOOD_COLOR: [f32; 4] = [0.36, 0.24, 0.16, 1.0];
 const PILLOW_COLOR: [f32; 4] = [0.93, 0.91, 0.86, 1.0];
@@ -112,6 +113,9 @@ pub fn door_frame_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
     let mut parts = Parts::default();
     for door in door_placements(rooms) {
         let length = door.span.length().max(0.001);
+        let a60 = on_zone_cut(door.span.midpoint());
+        let frame = if a60 { A60_FRAME_COLOR } else { FRAME_COLOR };
+        let post = if a60 { 0.28 } else { 0.14 };
         let dir = [
             (door.span.end[0] - door.span.start[0]) / length,
             (door.span.end[1] - door.span.start[1]) / length,
@@ -125,22 +129,22 @@ pub fn door_frame_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
             hinge_post,
             right,
             dir,
-            0.14,
+            post,
             0.07,
             0.0,
             PARTITION_HEIGHT_M,
-            FRAME_COLOR,
+            frame,
         );
         add_prism_oriented(
             &mut parts,
             latch_post,
             right,
             dir,
-            0.14,
+            post,
             0.07,
             0.0,
             PARTITION_HEIGHT_M,
-            FRAME_COLOR,
+            frame,
         );
         let header = shift(door.hinge, dir, door.width * 0.5);
         add_prism_oriented(
@@ -148,22 +152,22 @@ pub fn door_frame_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
             header,
             right,
             dir,
-            0.14,
+            post,
             door.width,
             DOOR_LEAF_HEIGHT_M,
             2.16,
-            FRAME_COLOR,
+            frame,
         );
         add_prism_oriented(
             &mut parts,
             header,
             right,
             dir,
-            0.12,
+            if a60 { 0.24 } else { 0.12 },
             door.width,
             2.16,
             PARTITION_HEIGHT_M,
-            FRAME_COLOR,
+            frame,
         );
         add_prism_oriented(
             &mut parts, header, right, dir, 0.16, door.width, 0.0, 0.025, SILL_COLOR,
