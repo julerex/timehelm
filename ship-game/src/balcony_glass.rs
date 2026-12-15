@@ -8,7 +8,7 @@ use bevy::pbr::{Material, MaterialPlugin};
 use bevy::prelude::*;
 use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
-use sim::{PARK_X0, PARK_X1, PARK_Y0, PARK_Y1};
+use sim::{DECK_HEIGHT_M, PARK_X0, PARK_X1, PARK_Y0, PARK_Y1};
 
 use crate::sky::sky_rgba;
 
@@ -19,7 +19,11 @@ const GLASS_SHADER: &str = concat!(
 );
 const PANE_Z0: f32 = 0.9;
 const PANE_Z1: f32 = 2.2;
-const OUTBOARD_M: f32 = 0.05;
+/// White outer band in `spawn_hull`. The pane sits just outside that face.
+const SHELL_BAND_M: f32 = 0.55;
+/// Gap past the shell so the pane does not z-fight the bulwark.
+const CLEARANCE_M: f32 = 0.05;
+const OUTBOARD_M: f32 = SHELL_BAND_M + CLEARANCE_M;
 const MIN_EDGE_M: f32 = 4.0;
 /// Low enough that the bulkhead behind the pane still darkens the pixel.
 const GLASS_ALPHA: f32 = 0.42;
@@ -43,6 +47,9 @@ pub struct GlassMaterial {
     /// `.xyz` camera position.
     #[uniform(0)]
     pub eye: Vec4,
+    /// `.x` is the deck cut. Panes above it drop out with the hull.
+    #[uniform(0)]
+    pub clip: Vec4,
 }
 
 impl Material for GlassMaterial {
@@ -71,7 +78,13 @@ pub fn glass_material() -> GlassMaterial {
         horizon: linear_sky(0.0),
         zenith: linear_sky(1.0),
         eye: Vec4::ZERO,
+        clip: Vec4::new(glass_cut_z(8), 0.0, 0.0, 0.0),
     }
+}
+
+/// Same height as the hull clip. Deck `n` hides geometry above the next deck's floor.
+pub fn glass_cut_z(deck: usize) -> f32 {
+    (deck as f32 + 1.0) * DECK_HEIGHT_M - 0.08
 }
 
 /// Port and starboard edges only. Bow, stern, edges under 4 m, and park-hole edges are dropped.
@@ -270,5 +283,19 @@ mod tests {
             let dy = (span.end[1] - span.start[1]).abs();
             assert!(dx > dy, "span sits on a short end");
         }
+        let south = spans.iter().find(|span| span.start[1] < 20.0).unwrap();
+        let north = spans.iter().find(|span| span.start[1] > 20.0).unwrap();
+        assert!(south.start[1] < -SHELL_BAND_M);
+        assert!(north.start[1] > 40.0 + SHELL_BAND_M);
+    }
+
+    #[test]
+    fn glass_above_the_open_deck_is_cut() {
+        let lowest = glass_cut_z(0);
+        assert!(5.0 * DECK_HEIGHT_M + PANE_Z0 > lowest);
+        let open = glass_cut_z(8);
+        let pane_top = 8.0 * DECK_HEIGHT_M + 0.22 + PANE_Z1;
+        assert!(pane_top < open);
+        assert!(9.0 * DECK_HEIGHT_M + PANE_Z0 > open);
     }
 }

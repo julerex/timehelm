@@ -7,7 +7,8 @@
 //! Interaction actions are registered and left unbound.
 
 use crate::balcony_glass::{
-    balcony_glass_mesh, glass_material, sync_glass, GlassMaterial, GlassPlugin, SharedGlassMaterial,
+    balcony_glass_mesh, glass_cut_z, glass_material, sync_glass, GlassMaterial, GlassPlugin,
+    SharedGlassMaterial,
 };
 use crate::cabin_marks::{
     bulkhead_mesh, corridor_runner_mesh, deck_fitting_mesh, door_frame_mesh, door_leaf_mesh,
@@ -1142,13 +1143,21 @@ fn sync_clip(
     deck: Res<CurrentDeck>,
     active: Res<ActiveBeacon>,
     shared: Option<Res<SharedClipMaterial>>,
+    glass: Option<Res<SharedGlassMaterial>>,
     cabin_lamps: Option<Res<CabinLamps>>,
     mut shadow_sun: ResMut<ShadowSun>,
     mut materials: ResMut<Assets<ShipClipMaterial>>,
+    mut glass_materials: ResMut<Assets<GlassMaterial>>,
     mut images: ResMut<Assets<Image>>,
     lights: Query<&Transform, With<DirectionalLight>>,
     cameras: Query<&Transform, With<GameCamera3d>>,
 ) {
+    let cut = cut_z(deck.0);
+    if let Some(glass) = &glass {
+        if let Some(pane) = glass_materials.get_mut(&glass.0) {
+            pane.clip.x = cut;
+        }
+    }
     let Some(shared) = shared else {
         return;
     };
@@ -1156,7 +1165,7 @@ fn sync_clip(
         return;
     };
     let mut clip_data = material.clip_data;
-    clip_data.x = cut_z(deck.0);
+    clip_data.x = cut;
     let sun = if let Ok(light) = lights.single() {
         sun_uniform(light.rotation)
     } else {
@@ -1876,7 +1885,7 @@ fn sample_crew(body: &CrewBody, now: f32) -> Vec3 {
 }
 
 fn cut_z(deck: usize) -> f32 {
-    (deck as f32 + 1.0) * DECK_HEIGHT_M - 0.08
+    glass_cut_z(deck)
 }
 
 /// Centre of the closing plate, just under the top of the outer wall.
