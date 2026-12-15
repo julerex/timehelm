@@ -95,3 +95,82 @@ fn draft_and_inner_bottom() {
     assert_eq!(DECK_NAMES[0], "Machinery");
     assert_eq!(DECK_NAMES.len(), 20);
 }
+
+#[cfg(test)]
+#[test]
+fn balcony_berth_area() {
+    use crate::geom::polygon_area;
+    use crate::kinds::RoomKind;
+
+    let built = layout::build_ship().expect("layout");
+    let berths = built
+        .rooms
+        .iter()
+        .filter(|room| room.kind == RoomKind::Berth)
+        .count();
+    println!("berth count {berths}");
+    let area = |room: &Room| polygon_area(&room.polygon);
+    let near = |got: f32, want: f32| (got - want).abs() <= 0.5;
+    let cabins: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Cabin")
+        .collect();
+    let balconies: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Balcony")
+        .collect();
+    let park: Vec<_> = built
+        .rooms
+        .iter()
+        .filter(|room| room.name == "Park cabin")
+        .collect();
+    assert!(!cabins.is_empty());
+    assert!(!balconies.is_empty());
+    assert!(!park.is_empty());
+    assert!(cabins.iter().all(|room| near(area(room), 18.9)));
+    assert!(balconies.iter().all(|room| near(area(room), 4.6)));
+    assert!(park.iter().all(|room| near(area(room), 17.4)));
+    for deck in [5_u8, 6, 18] {
+        assert_eq!(
+            built
+                .rooms
+                .iter()
+                .filter(|room| room.deck == deck && room.kind == RoomKind::Berth)
+                .count(),
+            0,
+            "deck {deck} has a berth"
+        );
+    }
+    let suite_on = |deck: u8| {
+        built.rooms.iter().any(|room| {
+            room.deck == deck
+                && room.name == "Suite"
+                && room
+                    .polygon
+                    .iter()
+                    .any(|point| (point[0] - 249.0).abs() < 0.1)
+                && room
+                    .polygon
+                    .iter()
+                    .any(|point| (point[1] - 12.4).abs() < 0.1)
+        })
+    };
+    assert!(suite_on(15) && suite_on(16) && suite_on(17));
+    let room = |id: u32| built.rooms.iter().find(|room| room.id == id);
+    for door in &built.doors {
+        let (Some(from), Some(to)) = (room(door.from_room), room(door.to_room)) else {
+            continue;
+        };
+        let into_atrium = |name: &str| name.contains("atrium");
+        assert!(
+            !(from.kind == RoomKind::Berth && into_atrium(&to.name)
+                || to.kind == RoomKind::Berth && into_atrium(&from.name)),
+            "{} on deck {} doors into {}",
+            from.name,
+            from.deck,
+            to.name
+        );
+    }
+}
