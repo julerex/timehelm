@@ -18,7 +18,7 @@
 //! cabin bands. Fishing has no Icon venue; the sim still needs one station.
 
 use crate::geom::{rect_polygon, shared_edge_span};
-use crate::hull::rect_on_deck;
+use crate::hull::{rect_on_deck, SHIP_BEAM_M, WATERLINE_BEAM_M};
 use crate::kinds::RoomKind;
 use crate::recipes::RecipeId;
 use crate::world::{Deck, Door, Room, Station};
@@ -49,7 +49,9 @@ pub const DECK_NAMES: [&str; DECK_COUNT] = [
     "Deck 20 Slides",
 ];
 
-const STBD_CABIN_Y0: f32 = 1.8;
+/// Outboard faces pulled inside the 57.8 m deckhouse. The bridge is wider, so the
+/// same faces still clear its shell. Decks 0 and 1 compress these bands again.
+const STBD_CABIN_Y0: f32 = 4.6;
 const STBD_CABIN_Y1: f32 = 9.0;
 const STBD_HALL_Y0: f32 = 9.0;
 const STBD_HALL_Y1: f32 = 12.4;
@@ -62,7 +64,7 @@ const IN_PORT_Y1: f32 = 52.6;
 const PORT_HALL_Y0: f32 = 52.6;
 const PORT_HALL_Y1: f32 = 56.0;
 const PORT_CABIN_Y0: f32 = 56.0;
-const PORT_CABIN_Y1: f32 = 63.2;
+const PORT_CABIN_Y1: f32 = 61.2;
 
 const AFT_X0: f32 = 72.0;
 const AFT_X1: f32 = 82.0;
@@ -428,18 +430,34 @@ fn utility(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Sewing,
             "Sewing workshop",
             90.0,
-            1.8,
+            STBD_CABIN_Y0,
             140.0,
-            9.0,
+            STBD_CABIN_Y1,
         ),
     )?;
     must(
         drafts,
-        room(1, RoomKind::Laundry, "Laundry", 148.0, 1.8, 198.0, 9.0),
+        room(
+            1,
+            RoomKind::Laundry,
+            "Laundry",
+            148.0,
+            STBD_CABIN_Y0,
+            198.0,
+            STBD_CABIN_Y1,
+        ),
     )?;
     must(
         drafts,
-        room(1, RoomKind::Mess, "Crew mess", 206.0, 1.8, 252.0, 9.0),
+        room(
+            1,
+            RoomKind::Mess,
+            "Crew mess",
+            206.0,
+            STBD_CABIN_Y0,
+            252.0,
+            STBD_CABIN_Y1,
+        ),
     )
 }
 
@@ -1081,6 +1099,7 @@ fn room(deck: u8, kind: RoomKind, name: &'static str, x0: f32, y0: f32, x1: f32,
 }
 
 fn try_add(drafts: &mut Vec<Draft>, draft: Draft) -> bool {
+    let draft = seat(draft);
     if draft.x1 - draft.x0 < 2.0 || draft.y1 - draft.y0 < 2.0 {
         return false;
     }
@@ -1095,6 +1114,7 @@ fn try_add(drafts: &mut Vec<Draft>, draft: Draft) -> bool {
 }
 
 fn must(drafts: &mut Vec<Draft>, draft: Draft) -> Result<(), String> {
+    let draft = seat(draft);
     if draft.x1 - draft.x0 < 2.0 || draft.y1 - draft.y0 < 2.0 {
         return Err(format!(
             "{} on deck {} is too small",
@@ -1115,6 +1135,44 @@ fn must(drafts: &mut Vec<Draft>, draft: Draft) -> Result<(), String> {
     }
     drafts.push(draft);
     Ok(())
+}
+
+/// Decks 0 and 1 are the 48.5 m waterline. Their starboard bands, drawn for the
+/// deckhouse, are compressed onto the spine so the service rooms stay inside
+/// the shell. The spine itself is not moved, so a stair lands on the same plan
+/// point on every deck.
+fn seat(draft: Draft) -> Draft {
+    if draft.deck > 1 {
+        return draft;
+    }
+    Draft {
+        y0: waterline_y(draft.y0),
+        y1: waterline_y(draft.y1),
+        ..draft
+    }
+}
+
+fn waterline_y(y: f32) -> f32 {
+    let shell = (SHIP_BEAM_M - WATERLINE_BEAM_M) * 0.5;
+    let src = [0.0, STBD_CABIN_Y0, STBD_CABIN_Y1, STBD_HALL_Y1, SPINE_Y0];
+    let dst = [
+        shell + 0.05,
+        shell + 0.55,
+        shell + 4.95,
+        shell + 7.45,
+        SPINE_Y0,
+    ];
+    if y >= SPINE_Y0 {
+        return y;
+    }
+    for index in 0..src.len() - 1 {
+        if y <= src[index + 1] {
+            let span = src[index + 1] - src[index];
+            let t = (y - src[index]) / span;
+            return dst[index] + t * (dst[index + 1] - dst[index]);
+        }
+    }
+    y
 }
 
 fn overlapping<'a>(drafts: &'a [Draft], draft: &Draft) -> Option<&'a Draft> {

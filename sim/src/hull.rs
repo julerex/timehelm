@@ -1,20 +1,39 @@
-//! Icon of the Seas waterline, in plan metres.
+//! Icon of the Seas plan, in metres.
 //!
-//! World **X** runs aft→fore, **Y** starboard→port. Origin is the aft-starboard
-//! corner, outside the hull. Length and beam follow the published ship:
-//! 365 m overall, 213 ft (65 m) maximum beam.
+//! World **X** runs aft→fore, **Y** starboard→port. The origin is the
+//! aft-starboard corner of the widest deck, outside the hull. Length is 365 m.
+//! Meyer Turku's delivery note gives three beams: waterline 48.5 m, deckhouse
+//! 57.8 m, and bridge 65.8 m. Narrower decks are inset from that origin by
+//! half the difference, so the centreline stays put.
 //!
-//! The waterline is a fine bow, a long parallel mid-body, and a transom with
+//! Each outline is a fine bow, a long parallel mid-body, and a transom with
 //! rounded quarters. It is not a rectangular slab and not a semicircular stern.
 //! Cabin decks 9–12 and 14 leave Central Park open. The suite sun decks and the
-//! slide tops step in from that waterline.
+//! slide tops step in from the deckhouse beam and are never wider than it.
 
 use glam::Vec2;
 
 /// Overall length, bow tip to transom, metres.
 pub const SHIP_LENGTH_M: f32 = 365.0;
-/// Published maximum beam, 213 ft, metres.
-pub const SHIP_BEAM_M: f32 = 65.0;
+/// Waterline breadth on the machinery and utility decks, metres.
+pub const WATERLINE_BEAM_M: f32 = 48.5;
+/// Deckhouse breadth on the guest decks, metres.
+pub const DECKHOUSE_BEAM_M: f32 = 57.8;
+/// Bridge breadth, the widest deck. The plan origin sits on this beam.
+pub const SHIP_BEAM_M: f32 = 65.8;
+
+/// Beam used as the cap for a deck index. Decks 15–19 may draw a narrower outline.
+pub fn beam_for_deck(deck: usize) -> f32 {
+    match deck {
+        0 | 1 => WATERLINE_BEAM_M,
+        12 => SHIP_BEAM_M,
+        _ => DECKHOUSE_BEAM_M,
+    }
+}
+
+fn beam_inset(deck: usize) -> f32 {
+    (SHIP_BEAM_M - beam_for_deck(deck)) * 0.5
+}
 
 /// First deck index whose floor is open over Central Park (Icon deck 9).
 pub const UPPER_DECK_START: usize = 9;
@@ -36,13 +55,18 @@ pub struct DeckHull {
     pub holes: Vec<Vec<Vec2>>,
 }
 
-/// Closed lower-deck (and deck 15) outer boundary.
+/// Widest deck outline (the bridge). The waterline is [`deck_hull`]`(0)`.
 pub fn deck_hull_polygon() -> Vec<Vec2> {
+    full_outline(12)
+}
+
+fn full_outline(deck: usize) -> Vec<Vec2> {
+    let inset = beam_inset(deck);
     waterline(
         0.0,
         SHIP_LENGTH_M,
-        0.0,
-        SHIP_BEAM_M,
+        inset,
+        inset + beam_for_deck(deck),
         BOW_RUN_M,
         STERN_RADIUS_M,
     )
@@ -57,29 +81,67 @@ pub fn deck_hull_polygon_upper() -> Vec<Vec2> {
 pub fn deck_hull(deck: usize) -> DeckHull {
     match deck {
         9..=13 => DeckHull {
-            outlines: vec![deck_hull_polygon()],
+            outlines: vec![full_outline(deck)],
             holes: vec![rect(PARK_X0, PARK_Y0, PARK_X1, PARK_Y1)],
         },
         15 | 16 => DeckHull {
-            outlines: vec![waterline(16.0, 350.0, 3.0, 62.0, 46.0, 14.0)],
+            outlines: vec![stepped(deck, 16.0, 350.0, 3.0, 62.0, 46.0, 14.0)],
             holes: Vec::new(),
         },
         17 | 18 => DeckHull {
             outlines: vec![
-                waterline(196.0, 348.0, 8.0, 57.0, 40.0, 12.0),
-                waterline(56.0, 110.0, 16.0, 52.0, 10.0, 8.0),
+                stepped(deck, 196.0, 348.0, 8.0, 57.0, 40.0, 12.0),
+                stepped(deck, 56.0, 110.0, 16.0, 52.0, 10.0, 8.0),
             ],
             holes: Vec::new(),
         },
         19 => DeckHull {
-            outlines: vec![waterline(18.0, 132.0, 12.0, 54.0, 12.0, 12.0)],
+            outlines: vec![stepped(deck, 18.0, 132.0, 12.0, 54.0, 12.0, 12.0)],
             holes: Vec::new(),
         },
         _ => DeckHull {
-            outlines: vec![deck_hull_polygon()],
+            outlines: vec![full_outline(deck)],
             holes: Vec::new(),
         },
     }
+}
+
+/// A stepped island, shifted inside the deck's beam cap and never wider than it.
+fn stepped(
+    deck: usize,
+    x_aft: f32,
+    x_fore: f32,
+    y_stbd: f32,
+    y_port: f32,
+    bow_run: f32,
+    stern_r: f32,
+) -> Vec<Vec2> {
+    let (y0, y1) = cap_span(y_stbd, y_port, deck);
+    waterline(x_aft, x_fore, y0, y1, bow_run, stern_r)
+}
+
+fn cap_span(y0: f32, y1: f32, deck: usize) -> (f32, f32) {
+    let cap = beam_for_deck(deck);
+    let inset = beam_inset(deck);
+    let outer = inset + cap;
+    let mut start = y0;
+    let mut end = y1;
+    if end - start > cap {
+        let mid = (start + end) * 0.5;
+        start = mid - cap * 0.5;
+        end = mid + cap * 0.5;
+    }
+    if start < inset {
+        let shift = inset - start;
+        start += shift;
+        end += shift;
+    }
+    if end > outer {
+        let shift = end - outer;
+        start -= shift;
+        end -= shift;
+    }
+    (start, end)
 }
 
 /// Primary outline. Prefer [`deck_hull`] when holes or a second island matter.
@@ -254,20 +316,26 @@ fn dedup(points: &mut Vec<Vec2>) {
 mod tests {
     use super::*;
 
+    fn waterline_ring() -> Vec<Vec2> {
+        deck_hull(0).outlines.into_iter().next().expect("waterline")
+    }
+
     #[test]
     fn origin_is_outside_the_transom_quarter() {
-        let poly = deck_hull_polygon();
+        let poly = waterline_ring();
+        let shell = (SHIP_BEAM_M - WATERLINE_BEAM_M) * 0.5;
         assert!(!point_in_polygon(Vec2::ZERO, &poly));
         assert!(point_in_polygon(Vec2::new(4.0, SHIP_BEAM_M * 0.5), &poly));
         assert!(!point_in_polygon(Vec2::new(4.0, 2.0), &poly));
-        assert!(point_in_polygon(Vec2::new(30.0, 1.0), &poly));
+        assert!(point_in_polygon(Vec2::new(30.0, shell + 1.0), &poly));
     }
 
     #[test]
     fn bow_is_finer_than_the_midship() {
-        let poly = deck_hull_polygon();
-        assert!(point_in_polygon(Vec2::new(180.0, 2.0), &poly));
-        assert!(!point_in_polygon(Vec2::new(352.0, 2.0), &poly));
+        let poly = waterline_ring();
+        let shell = (SHIP_BEAM_M - WATERLINE_BEAM_M) * 0.5;
+        assert!(point_in_polygon(Vec2::new(180.0, shell + 2.0), &poly));
+        assert!(!point_in_polygon(Vec2::new(352.0, shell + 2.0), &poly));
         assert!(point_in_polygon(Vec2::new(352.0, SHIP_BEAM_M * 0.5), &poly));
         assert!(!point_in_polygon(
             Vec2::new(SHIP_LENGTH_M + 2.0, SHIP_BEAM_M * 0.5),
