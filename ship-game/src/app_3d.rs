@@ -11,8 +11,9 @@ use crate::cabin_marks::{
     door_placements, opening_width, PARTITION_HEIGHT_M,
 };
 use crate::deck_geometry::{
-    draft_marks_mesh, extruded_polygon_deck_mesh, procedural_deck_plan_texture_image,
-    ship_bulwark_mesh, ship_hull_plate, zone_cut_mesh, HULL_PLATE_HALF_THICKNESS_M,
+    deck_plan_size, draft_marks_mesh, extruded_polygon_deck_mesh,
+    procedural_deck_plan_texture_image, ship_bulwark_mesh, ship_hull_plate, zone_cut_mesh,
+    HULL_PLATE_HALF_THICKNESS_M,
 };
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::shader_embed::ShipShaderEmbedPlugin;
@@ -304,6 +305,9 @@ struct ShipClipMaterial {
     /// `.xyz` = linear horizon from [`sky_fog`]. `.w` = fog density.
     #[uniform(0)]
     fog: Vec4,
+    /// `.xy` = hull length and beam (m). `.zw` = deck-paint tile (m).
+    #[uniform(0)]
+    plan_size: Vec4,
     #[texture(1)]
     #[sampler(2)]
     deck_pattern: Handle<Image>,
@@ -414,6 +418,7 @@ fn setup(
         lamps: [Vec4::ZERO; LAMP_LIMIT],
         beacon: Vec4::ZERO,
         fog: sky_fog(),
+        plan_size: deck_plan_size(SHIP_LENGTH_M, SHIP_BEAM_M),
         deck_pattern,
     });
     commands.insert_resource(SharedClipMaterial(clip_handle));
@@ -1070,6 +1075,7 @@ fn sync_clip(
     material.lamps = lamps;
     material.beacon = beacon;
     material.fog = sky_fog();
+    material.plan_size = deck_plan_size(SHIP_LENGTH_M, SHIP_BEAM_M);
 }
 
 fn sun_light_rotation() -> Quat {
