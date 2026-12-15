@@ -9,11 +9,14 @@ struct ShipClipMaterial {
     beacon: vec4<f32>,
     fog: vec4<f32>,
     plan_size: vec4<f32>,
+    shadow_domain: vec4<f32>,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> material: ShipClipMaterial;
 @group(#{MATERIAL_BIND_GROUP}) @binding(1) var deck_tex: texture_2d<f32>;
 @group(#{MATERIAL_BIND_GROUP}) @binding(2) var deck_samp: sampler;
+@group(#{MATERIAL_BIND_GROUP}) @binding(3) var shadow_tex: texture_2d_array<f32>;
+@group(#{MATERIAL_BIND_GROUP}) @binding(4) var shadow_samp: sampler;
 
 @fragment
 fn fragment(in: VertexOutput) -> FragmentOutput {
@@ -23,6 +26,8 @@ fn fragment(in: VertexOutput) -> FragmentOutput {
     let _beacon = material.beacon;
     let _fog = material.fog;
     let _plan_size = material.plan_size;
+    let _shadow_domain = material.shadow_domain;
+    let _shadow = textureSample(shadow_tex, shadow_samp, vec2<f32>(0.5, 0.5), 0u).r;
     var out: FragmentOutput;
     return out;
 }

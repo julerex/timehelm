@@ -8,6 +8,7 @@ mod sea;
 mod shader_embed;
 mod shared;
 mod sky;
+mod sun_shadow;
 mod venue_props;
 mod viewer_net;
 

@@ -22,6 +22,7 @@ use crate::sea::{
 use crate::shader_embed::ShipShaderEmbedPlugin;
 use crate::shared::{asset_plugin, primary_window};
 use crate::sky::{sky_cubemap_image, sky_fog, skybox_brightness};
+use crate::sun_shadow::shadow_field;
 use crate::venue_props::{lifeboat_mesh, venue_mesh, LIFEBOAT_DECK};
 use crate::viewer_net::{drain_inbox, start_inbox, LiveWorld};
 use bevy::camera::ScalingMode;
@@ -290,6 +291,10 @@ struct SharedClipMaterial(Handle<ShipClipMaterial>);
 #[derive(Resource, Clone, Copy)]
 struct CabinLamps([Vec4; LAMP_LIMIT]);
 
+/// Sun direction last written into the deck shadow grid.
+#[derive(Resource)]
+struct ShadowSun(Vec3);
+
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct ShipClipMaterial {
     /// `.x` = world Z of the deck cut (m). `.y` = alpha for fragments above the cut.
@@ -313,6 +318,12 @@ struct ShipClipMaterial {
     /// `.xy` = hull length and beam (m). `.zw` = deck-paint tile (m).
     #[uniform(0)]
     plan_size: Vec4,
+    /// `.xy` = shadow grid origin (m). `.z` = span (m). `.w` = deck height (m).
+    #[uniform(0)]
+    shadow_domain: Vec4,
+    #[texture(3, dimension = "2d_array")]
+    #[sampler(4)]
+    shadow_grid: Handle<Image>,
     #[texture(1)]
     #[sampler(2)]
     deck_pattern: Handle<Image>,
@@ -421,14 +432,20 @@ fn setup(
     let deck_pattern = images.add(procedural_deck_plan_texture_image());
     let sky = images.add(sky_cubemap_image());
     let sun_rotation = sun_light_rotation();
+    let sun = sun_uniform(sun_rotation);
+    let shadows = shadow_field(sun.truncate());
+    let shadow_grid = images.add(shadows.image);
+    commands.insert_resource(ShadowSun(sun.truncate()));
     let clip_handle = materials.add(ShipClipMaterial {
         clip_data: Vec4::new(cut_z(deck.0), 0.0, 0.0, 0.0),
-        sun: sun_uniform(sun_rotation),
+        sun,
         eye: eye_uniform(Vec3::ZERO),
         lamps: [Vec4::ZERO; LAMP_LIMIT],
         beacon: Vec4::ZERO,
         fog: sky_fog(),
         plan_size: deck_plan_size(SHIP_LENGTH_M, SHIP_BEAM_M),
+        shadow_domain: shadows.domain,
+        shadow_grid,
         deck_pattern,
     });
     commands.insert_resource(SharedClipMaterial(clip_handle));
@@ -1082,12 +1099,18 @@ fn beacon_uniform(position: Vec3, remaining: f32) -> Vec4 {
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the shadow grid is rebuilt here when the sun direction changes"
+)]
 fn sync_clip(
     deck: Res<CurrentDeck>,
     active: Res<ActiveBeacon>,
     shared: Option<Res<SharedClipMaterial>>,
     cabin_lamps: Option<Res<CabinLamps>>,
+    mut shadow_sun: ResMut<ShadowSun>,
     mut materials: ResMut<Assets<ShipClipMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     lights: Query<&Transform, With<DirectionalLight>>,
     cameras: Query<&Transform, With<GameCamera3d>>,
 ) {
@@ -1114,14 +1137,18 @@ fn sync_clip(
         .map(|cabin_lamps| cabin_lamps.0)
         .unwrap_or([Vec4::ZERO; LAMP_LIMIT]);
     let beacon = beacon_uniform(active.position, active.remaining);
+    let sun_dir = sun.truncate();
+    let sun_moved = sun_dir.distance(shadow_sun.0) > 1e-3;
     if clip_data == material.clip_data
         && sun == material.sun
         && eye == material.eye
         && lamps == material.lamps
         && beacon == material.beacon
+        && !sun_moved
     {
         return;
     }
+    let rebuilt = sun_moved.then(|| shadow_field(sun_dir));
     let Some(material) = materials.get_mut(&shared.0) else {
         return;
     };
@@ -1132,6 +1159,14 @@ fn sync_clip(
     material.beacon = beacon;
     material.fog = sky_fog();
     material.plan_size = deck_plan_size(SHIP_LENGTH_M, SHIP_BEAM_M);
+    if let Some(rebuilt) = rebuilt {
+        let handle = material.shadow_grid.clone();
+        material.shadow_domain = rebuilt.domain;
+        if let Some(image) = images.get_mut(&handle) {
+            *image = rebuilt.image;
+        }
+        shadow_sun.0 = sun_dir;
+    }
 }
 
 fn sun_light_rotation() -> Quat {
