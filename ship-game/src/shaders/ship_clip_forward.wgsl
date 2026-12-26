@@ -74,8 +74,10 @@ fn deck_shade(world_pos: vec3<f32>, normal_z: f32) -> f32 {
     // Deck n starts at n * deck height. A bias toward the next deck puts a tall
     // prop, such as the waste stack at 2.87 m, onto the deck above.
     let deck = i32(floor(world_pos.z / material.shadow_domain.w));
-    let layer_count = textureNumLayers(shadow_tex);
-    let layer = u32(clamp(deck, 0, layer_count - 1));
+    // WGSL clamp requires one numeric type. textureNumLayers is u32, so keep the
+    // layer bounds in i32 with the deck index.
+    let last_layer = i32(textureNumLayers(shadow_tex)) - 1;
+    let layer = u32(clamp(deck, 0, last_layer));
     return textureSample(shadow_tex, shadow_samp, uv, layer).r;
 }
 
