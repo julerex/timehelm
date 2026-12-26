@@ -1041,7 +1041,7 @@ impl World {
             };
             let area_m2 = self.crops[index].area_m2;
             let water = irrigation_l(area_m2) * staff * fraction;
-            if water > 0.0 && self.take_up_to(Good::WaterL, water) + 1e-9 < water {
+            if water > 0.0 && !self.take_good(Good::WaterL, water) {
                 continue;
             }
             self.crops[index].progress_days += (1.0 / 1440.0) * fraction * staff;
@@ -2950,6 +2950,48 @@ mod tests {
             world.step();
         }
         assert!(!world.support.engines[0].tripped);
+    }
+
+    #[test]
+    fn short_irrigation_leaves_the_water_and_the_later_crop() {
+        let mut world = World::generate(45, 1_700_000_000).expect("layout");
+        assert!(world.crops.len() >= 2);
+        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
+        for crop in world.crops.clone() {
+            let farmer = world
+                .crew
+                .iter()
+                .position(|crew| {
+                    crew.department == Department::Hydroponics
+                        && crew.station_id.is_some_and(|station_id| {
+                            world.stations[station_id as usize].room_id == crop.room_id
+                        })
+                })
+                .expect("hydro farmer");
+            world.crew[farmer].watch_offset_min = on_watch(minute);
+            world.crew[farmer].health = 1.0;
+            place(&mut world, farmer, crop.room_id);
+        }
+        let smallest = world
+            .crops
+            .iter()
+            .map(|crop| irrigation_l(crop.area_m2))
+            .fold(f64::MAX, f64::min);
+        world.stocks.retain(|stock| stock.good != Good::WaterL);
+        let store = world.first_room(RoomKind::WaterStore).expect("store");
+        let short = smallest * 0.4;
+        world.add_stock(store, Good::WaterL, short);
+        let progress: Vec<f64> = world.crops.iter().map(|crop| crop.progress_days).collect();
+        world.tick_hydro(minute, 1.0);
+        assert!((world.total(Good::WaterL) - short).abs() < 1e-9);
+        assert_eq!(
+            world
+                .crops
+                .iter()
+                .map(|crop| crop.progress_days)
+                .collect::<Vec<_>>(),
+            progress
+        );
     }
 
     #[test]

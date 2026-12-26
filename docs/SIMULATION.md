@@ -104,7 +104,7 @@ One batch:
 
 Output is added to the station room. Cook meal output, the meal and the compost, is added to the first mess.
 
-Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. If that water is short, the crop does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance.
+Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. A crop that cannot get its full irrigation leaves the remaining water and does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance.
 
 Fishing adds 8 kg per living on-shift fisher per day into the cold store, and only while that person is in the fishing room. Fatigue of 1 halves that fisher's share. A dead fisher adds nothing. That catch is a renewable inflow.
 
