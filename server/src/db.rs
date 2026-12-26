@@ -210,12 +210,6 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     let stored = encode_world(world);
     let started = Instant::now();
     let mut tx = pool.begin().await?;
-    sqlx::query("SET LOCAL lock_timeout = '10s'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL statement_timeout = '30s'")
-        .execute(&mut *tx)
-        .await?;
     sqlx::query("DELETE FROM jobs").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM stocks").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM crops").execute(&mut *tx).await?;
