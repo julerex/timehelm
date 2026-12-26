@@ -1772,7 +1772,7 @@ fn doors_for(drafts: &[Draft]) -> Vec<Door> {
     for indices in &on_deck {
         for (a, left) in indices.iter().enumerate() {
             for right in indices.iter().skip(a + 1) {
-                if shares_edge(&drafts[*left], &drafts[*right])
+                if rooms_share_door(&drafts[*left], &drafts[*right])
                     && rooms_may_door(&drafts[*left], &drafts[*right])
                 {
                     doors.push(Door {
@@ -1893,6 +1893,38 @@ fn shares_edge(a: &Draft, b: &Draft) -> bool {
     let left = rect_polygon(a.x0, a.y0, a.x1, a.y1);
     let right = rect_polygon(b.x0, b.y0, b.x1, b.y1);
     shared_edge_span(&left, &right).is_some()
+}
+
+/// Cabin and balcony doors need a flush edge. The 0.8 m touch tolerance would
+/// otherwise turn the 0.12 m bulkhead gaps into side doors.
+fn rooms_share_door(a: &Draft, b: &Draft) -> bool {
+    if !shares_edge(a, b) {
+        return false;
+    }
+    let cabin = |draft: &Draft| draft.kind == RoomKind::Berth || draft.name == "Balcony";
+    if cabin(a) || cabin(b) {
+        rect_gap(a, b) <= 0.05
+    } else {
+        true
+    }
+}
+
+fn rect_gap(a: &Draft, b: &Draft) -> f32 {
+    let dx = if a.x1 < b.x0 {
+        b.x0 - a.x1
+    } else if b.x1 < a.x0 {
+        a.x0 - b.x1
+    } else {
+        0.0
+    };
+    let dy = if a.y1 < b.y0 {
+        b.y0 - a.y1
+    } else if b.y1 < a.y0 {
+        a.y0 - b.y1
+    } else {
+        0.0
+    };
+    dx.max(dy)
 }
 
 fn same_footprint(a: &Draft, b: &Draft) -> bool {
