@@ -29,6 +29,10 @@ impl GotoPalette {
         suggest_locations(&self.locations, &self.query)
     }
 
+    pub fn visible_suggestions(&self) -> Vec<GotoLocation> {
+        visible_window(&self.suggestions(), self.selected)
+    }
+
     pub fn chosen(&self) -> Option<GotoLocation> {
         let suggestions = self.suggestions();
         suggestions
@@ -41,6 +45,12 @@ impl GotoPalette {
         self.query.clear();
         self.selected = 0;
         self.locations = locations;
+    }
+
+    pub fn refresh_locations(&mut self, locations: Vec<GotoLocation>) {
+        self.locations = locations;
+        let last = self.suggestions().len().saturating_sub(1);
+        self.selected = self.selected.min(last);
     }
 
     pub fn close(&mut self) {
@@ -99,13 +109,14 @@ pub fn locations_for_world(snapshot: Option<&WorldSnapshot>) -> Vec<GotoLocation
 
 /// Rank locations whose names contain `query`. An empty query lists decks first.
 /// Identical names on the same deck collapse to the first match.
+/// A query with more than one word also matches the deck shown in the label.
 pub fn suggest_locations(locations: &[GotoLocation], query: &str) -> Vec<GotoLocation> {
     let needle = query.trim().to_lowercase();
     let mut ranked: Vec<(u8, usize, &GotoLocation)> = locations
         .iter()
         .enumerate()
         .filter_map(|(index, location)| {
-            rank_match(&location.name, &needle).map(|rank| (rank, index, location))
+            rank_query(location, &needle).map(|rank| (rank, index, location))
         })
         .collect();
     ranked.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
@@ -118,11 +129,42 @@ pub fn suggest_locations(locations: &[GotoLocation], query: &str) -> Vec<GotoLoc
         }
         seen.push(key);
         suggestions.push(location.clone());
-        if suggestions.len() == SUGGESTION_LIMIT {
-            break;
-        }
     }
     suggestions
+}
+
+/// Keep the highlighted row inside the eight lines the palette draws.
+pub fn visible_window(suggestions: &[GotoLocation], selected: usize) -> Vec<GotoLocation> {
+    if suggestions.is_empty() {
+        return Vec::new();
+    }
+    let selected = selected.min(suggestions.len() - 1);
+    let start = if selected < SUGGESTION_LIMIT {
+        0
+    } else {
+        selected + 1 - SUGGESTION_LIMIT
+    };
+    suggestions
+        .iter()
+        .skip(start)
+        .take(SUGGESTION_LIMIT)
+        .cloned()
+        .collect()
+}
+
+fn rank_query(location: &GotoLocation, needle: &str) -> Option<u8> {
+    if let Some(rank) = rank_match(&location.name, needle) {
+        return Some(rank);
+    }
+    let tokens: Vec<&str> = needle.split_whitespace().collect();
+    if tokens.len() < 2 {
+        return None;
+    }
+    let label = location.label.to_lowercase();
+    tokens
+        .iter()
+        .all(|token| label.contains(token))
+        .then_some(4)
 }
 
 fn rank_match(label: &str, needle: &str) -> Option<u8> {
@@ -259,8 +301,32 @@ mod tests {
     fn empty_query_lists_decks_first() {
         let locations = live_locations();
         let suggestions = suggest_locations(&locations, "");
-        assert_eq!(suggestions.len(), SUGGESTION_LIMIT);
+        assert!(suggestions.len() > SUGGESTION_LIMIT);
         assert_eq!(suggestions[0].label, "Machinery");
         assert_eq!(suggestions[7].label, "Deck 7 Surfside");
+        let visible = visible_window(&suggestions, 0);
+        assert_eq!(visible.len(), SUGGESTION_LIMIT);
+        assert_eq!(visible[0].label, "Machinery");
+    }
+
+    #[test]
+    fn repeated_stairs_can_reach_later_decks() {
+        let locations = live_locations();
+        let stairs = suggest_locations(&locations, "aft stair");
+        assert!(stairs.len() > SUGGESTION_LIMIT);
+        assert!(stairs.iter().any(|location| location.deck == 12));
+        let later = visible_window(&stairs, stairs.len() - 1);
+        assert_eq!(
+            later.last().map(|location| location.deck),
+            Some(stairs[stairs.len() - 1].deck)
+        );
+
+        let narrowed = suggest_locations(&locations, "aft stair deck 12");
+        assert!(narrowed
+            .iter()
+            .any(|location| { location.name == "Aft stair" && location.deck == 12 }));
+        assert!(narrowed
+            .iter()
+            .all(|location| location.label.to_lowercase().contains("deck 12")));
     }
 }

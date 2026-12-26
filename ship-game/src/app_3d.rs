@@ -1200,6 +1200,10 @@ fn goto_palette(
         return;
     }
 
+    if live.snapshot.is_some() {
+        palette.refresh_locations(locations_for_world(live.snapshot.as_ref()));
+    }
+
     if keys.just_pressed(KeyCode::Escape) {
         typed.clear();
         palette.close();
@@ -1221,13 +1225,20 @@ fn goto_palette(
         if event.state != ButtonState::Pressed || event.repeat {
             continue;
         }
+        if event.key_code == KeyCode::Enter {
+            continue;
+        }
+        let mut typed_any = false;
         if let Some(text) = event.text.as_ref() {
             for ch in text.chars().filter(|ch| !ch.is_control()) {
                 palette.query.push(ch);
+                typed_any = true;
             }
-            palette.selected = 0;
         } else if let Some(ch) = typed_char(event.key_code) {
             palette.query.push(ch);
+            typed_any = true;
+        }
+        if typed_any {
             palette.selected = 0;
         }
     }
@@ -1273,12 +1284,21 @@ fn sync_goto_panel(
         }
     }
     let suggestions = palette.suggestions();
+    let visible = palette.visible_suggestions();
+    let window_start = palette
+        .selected
+        .min(suggestions.len().saturating_sub(1))
+        .saturating_sub(visible.len().saturating_sub(1));
     let mut lines = String::new();
     if suggestions.is_empty() {
         lines.push_str("No matching location");
     } else {
-        for (index, location) in suggestions.iter().enumerate() {
-            let mark = if index == palette.selected { ">" } else { " " };
+        for (offset, location) in visible.iter().enumerate() {
+            let mark = if window_start + offset == palette.selected {
+                ">"
+            } else {
+                " "
+            };
             lines.push_str(&format!("{mark} {}\n", location.label));
         }
         lines.push_str("Enter moves the camera. Esc closes.");
@@ -2213,6 +2233,7 @@ fn pan_basis(rig: &CameraRig) -> (Vec3, Vec3) {
 mod tests {
     use super::*;
     use crate::sea::sea_rest_grid;
+    use bevy::input::keyboard::Key;
     use bevy::input::InputPlugin;
     use bevy::time::{TimeUpdateStrategy, Virtual};
     use std::time::Duration;
@@ -2678,6 +2699,58 @@ mod tests {
         assert!(!app.world().resource::<GotoPalette>().open);
         assert_eq!(rig(&mut app).0, expected);
         assert_eq!(app.world().resource::<CurrentDeck>().0, 12);
+    }
+
+    #[test]
+    fn goto_picks_up_rooms_when_the_snapshot_arrives() {
+        let mut app = camera_app();
+        app.update();
+        tap(&mut app, KeyCode::KeyG);
+        type_text(&mut app, "bridge");
+        assert!(!app
+            .world()
+            .resource::<GotoPalette>()
+            .suggestions()
+            .iter()
+            .any(|location| location.label.starts_with("Bridge - ")));
+
+        app.world_mut().resource_mut::<LiveWorld>().snapshot = Some(live_snapshot());
+        app.update();
+        assert!(app
+            .world()
+            .resource::<GotoPalette>()
+            .suggestions()
+            .iter()
+            .any(|location| location.label == "Bridge - Deck 12 Bridge"));
+    }
+
+    #[test]
+    fn enter_keeps_the_highlighted_suggestion_when_it_reports_text() {
+        let mut app = camera_app();
+        app.world_mut().resource_mut::<LiveWorld>().snapshot = Some(live_snapshot());
+        app.update();
+        tap(&mut app, KeyCode::KeyG);
+        type_text(&mut app, "bridge");
+        tap(&mut app, KeyCode::ArrowDown);
+        let chosen = app
+            .world()
+            .resource::<GotoPalette>()
+            .chosen()
+            .expect("second suggestion");
+        assert_eq!(app.world().resource::<GotoPalette>().selected, 1);
+
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Enter,
+            logical_key: Key::Enter,
+            state: ButtonState::Pressed,
+            text: Some("\r".into()),
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+        assert!(!app.world().resource::<GotoPalette>().open);
+        assert_eq!(rig(&mut app).0, chosen.target);
+        assert_eq!(app.world().resource::<CurrentDeck>().0, chosen.deck);
     }
 
     #[test]
