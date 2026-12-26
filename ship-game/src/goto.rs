@@ -9,6 +9,7 @@ pub const SUGGESTION_LIMIT: usize = 8;
 /// One place the camera target can jump to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GotoLocation {
+    pub name: String,
     pub label: String,
     pub deck: usize,
     pub target: Vec3,
@@ -55,6 +56,7 @@ pub fn locations_from_snapshot(snapshot: &WorldSnapshot) -> Vec<GotoLocation> {
         .decks
         .iter()
         .map(|deck| GotoLocation {
+            name: deck.name.clone(),
             label: deck.name.clone(),
             deck: deck.index as usize,
             target: deck_target(deck.index as usize),
@@ -81,6 +83,7 @@ pub fn fallback_deck_locations() -> Vec<GotoLocation> {
         .iter()
         .enumerate()
         .map(|(index, name)| GotoLocation {
+            name: (*name).to_string(),
             label: (*name).to_string(),
             deck: index,
             target: deck_target(index),
@@ -94,22 +97,32 @@ pub fn locations_for_world(snapshot: Option<&WorldSnapshot>) -> Vec<GotoLocation
         .unwrap_or_else(fallback_deck_locations)
 }
 
-/// Rank locations whose labels contain `query`. An empty query lists decks first.
+/// Rank locations whose names contain `query`. An empty query lists decks first.
+/// Identical names on the same deck collapse to the first match.
 pub fn suggest_locations(locations: &[GotoLocation], query: &str) -> Vec<GotoLocation> {
     let needle = query.trim().to_lowercase();
     let mut ranked: Vec<(u8, usize, &GotoLocation)> = locations
         .iter()
         .enumerate()
         .filter_map(|(index, location)| {
-            rank_match(&location.label, &needle).map(|rank| (rank, index, location))
+            rank_match(&location.name, &needle).map(|rank| (rank, index, location))
         })
         .collect();
     ranked.sort_by(|left, right| left.0.cmp(&right.0).then(left.1.cmp(&right.1)));
-    ranked
-        .into_iter()
-        .take(SUGGESTION_LIMIT)
-        .map(|(_, _, location)| location.clone())
-        .collect()
+    let mut seen = Vec::new();
+    let mut suggestions = Vec::new();
+    for (_, _, location) in ranked {
+        let key = (location.deck, location.name.to_lowercase());
+        if seen.iter().any(|existing| existing == &key) {
+            continue;
+        }
+        seen.push(key);
+        suggestions.push(location.clone());
+        if suggestions.len() == SUGGESTION_LIMIT {
+            break;
+        }
+    }
+    suggestions
 }
 
 fn rank_match(label: &str, needle: &str) -> Option<u8> {
@@ -137,7 +150,8 @@ fn room_location(room: &RoomView, deck_name: &str) -> GotoLocation {
     let (x, y) = polygon_centroid(&room.polygon);
     let deck = room.deck as usize;
     GotoLocation {
-        label: format!("{} · {deck_name}", room.name),
+        name: room.name.clone(),
+        label: format!("{} - {deck_name}", room.name),
         deck,
         target: Vec3::new(x, y, (deck as f32 + 0.45) * DECK_HEIGHT_M),
     }
@@ -219,13 +233,13 @@ mod tests {
             .any(|location| location.label == "Deck 8 Central Park"));
         assert!(locations
             .iter()
-            .any(|location| location.label.starts_with("Bridge · ")));
+            .any(|location| location.label.starts_with("Bridge - ")));
         assert!(locations
             .iter()
-            .any(|location| location.label.starts_with("Central Park · ")));
+            .any(|location| location.label.starts_with("Central Park - ")));
         assert!(locations
             .iter()
-            .any(|location| location.label.starts_with("Aft stair · ")));
+            .any(|location| location.label.starts_with("Aft stair - ")));
 
         let decks = suggest_locations(&locations, "central park");
         assert!(decks
@@ -233,8 +247,12 @@ mod tests {
             .any(|location| location.label == "Deck 8 Central Park"));
 
         let bridge = suggest_locations(&locations, "bridge");
-        assert_eq!(bridge[0].label, "Bridge · Deck 12 Bridge");
+        assert_eq!(bridge[0].label, "Bridge - Deck 12 Bridge");
         assert_eq!(bridge[0].deck, 12);
+        assert!(bridge
+            .iter()
+            .all(|location| { location.name.to_lowercase().contains("bridge") }));
+        assert!(!bridge.iter().any(|location| location.name == "Aft stair"));
     }
 
     #[test]

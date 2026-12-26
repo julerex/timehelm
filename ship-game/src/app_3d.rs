@@ -616,7 +616,7 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
     let mut lines = String::from("Help\n");
     for binding in BINDINGS {
         let state = if binding.available { "" } else { " (locked)" };
-        lines.push_str(&format!("{} — {}{state}\n", binding.action, binding.keys));
+        lines.push_str(&format!("{} - {}{state}\n", binding.action, binding.keys));
     }
     lines.push_str(
         "\nH opens this help page. G opens goto: type a room or deck, then Enter.\nViewers cannot change the ship. Interaction stays in the action map for later.",
@@ -1218,7 +1218,7 @@ fn goto_palette(
     }
 
     for event in typed.read() {
-        if event.state != ButtonState::Pressed {
+        if event.state != ButtonState::Pressed || event.repeat {
             continue;
         }
         if let Some(text) = event.text.as_ref() {
@@ -1281,7 +1281,7 @@ fn sync_goto_panel(
             let mark = if index == palette.selected { ">" } else { " " };
             lines.push_str(&format!("{mark} {}\n", location.label));
         }
-        lines.push_str("Enter moves the camera  ·  Esc closes");
+        lines.push_str("Enter moves the camera. Esc closes.");
     }
     for mut text in &mut suggestion_text {
         if text.0 != lines {
@@ -2671,7 +2671,7 @@ mod tests {
         assert!(palette.open);
         assert_eq!(palette.query, "bridge");
         let suggestions = palette.suggestions();
-        assert_eq!(suggestions[0].label, "Bridge · Deck 12 Bridge");
+        assert_eq!(suggestions[0].label, "Bridge - Deck 12 Bridge");
         assert_eq!(suggestions[0].target, expected);
 
         tap(&mut app, KeyCode::Enter);
