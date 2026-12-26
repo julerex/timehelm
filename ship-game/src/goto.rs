@@ -156,7 +156,7 @@ fn rank_query(location: &GotoLocation, needle: &str) -> Option<u8> {
     if let Some(rank) = rank_match(&location.name, needle) {
         return Some(rank);
     }
-    let tokens: Vec<&str> = needle.split_whitespace().collect();
+    let tokens = query_tokens(needle);
     if tokens.len() < 2 {
         return None;
     }
@@ -167,8 +167,14 @@ fn rank_query(location: &GotoLocation, needle: &str) -> Option<u8> {
         .then_some(4)
 }
 
+fn query_tokens(text: &str) -> Vec<&str> {
+    text.split(|ch: char| !ch.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect()
+}
+
 fn label_has_token(label: &str, token: &str) -> bool {
-    label.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+    query_tokens(label).into_iter().any(|word| {
         if token.chars().all(|ch| ch.is_ascii_digit()) {
             word == token
         } else {
@@ -345,5 +351,29 @@ mod tests {
             .any(|location| { location.name == "Aft stair" && location.deck == 2 }));
         assert!(!deck_two.iter().any(|location| location.deck == 12));
         assert!(!deck_two.iter().any(|location| location.deck == 20));
+    }
+
+    #[test]
+    fn punctuated_queries_match_named_rooms() {
+        let locations = live_locations();
+        let giovanni = suggest_locations(&locations, "giovanni's deck 6");
+        assert!(giovanni
+            .iter()
+            .any(|location| { location.name == "Giovanni's" && location.deck == 6 }));
+
+        let sorrento = suggest_locations(&locations, "sorrento's deck 5");
+        assert!(sorrento
+            .iter()
+            .any(|location| { location.name == "Sorrento's" && location.deck == 5 }));
+
+        let waters = suggest_locations(&locations, "water's edge deck 7");
+        assert!(waters
+            .iter()
+            .any(|location| { location.name == "Water's Edge" && location.deck == 7 }));
+
+        let bridge = suggest_locations(&locations, "bridge - deck 12");
+        assert!(bridge
+            .iter()
+            .any(|location| { location.name == "Bridge" && location.deck == 12 }));
     }
 }
