@@ -1,11 +1,13 @@
 //! Hotel support plant: generation, fuel, water, sewage, HVAC, and trips.
 //!
-//! Loads that scale with people use the living crew on this world. Main today
-//! musters 80 people. A later headcount change retunes those loads without
-//! changing the machinery.
+//! Loads that scale with people use the living crew on this world. The published
+//! desalination batch stays 450 L. The ship plant multiplies that batch, and the
+//! matching transfer and treatment rates, so daytime production covers hotel
+//! water while the night watch is asleep.
 
 use serde::{Deserialize, Serialize};
 
+use crate::florida::POPULATION;
 use crate::kinds::RoomKind;
 use crate::world::{Room, STEP_SECONDS};
 
@@ -28,10 +30,33 @@ pub const WATER_PUMP_KW: f64 = 18.0;
 pub const WASTE_PLANT_KW: f64 = 55.0;
 /// Cruise hotel water, litres per living person per day.
 pub const HOTEL_WATER_L_PER_PERSON_DAY: f64 = 250.0;
+/// Drinking allowance used by the water-days figure, litres per person per day.
+pub const DRINK_L_PER_PERSON_DAY: f64 = 3.0;
 pub const SEWAGE_FRACTION: f64 = 0.90;
 pub const HYDRO_IRRIGATION_L_PER_M2_DAY: f64 = 3.0;
 pub const WASTE_TREAT_L_PER_MIN: f64 = 80.0;
 pub const WATER_TRANSFER_L_PER_MIN: f64 = 2_000.0;
+/// Published desalination batch, litres of fresh water.
+pub const DESAL_BATCH_FRESH_L: f64 = 450.0;
+const DESAL_BATCH_MINUTES: f64 = 30.0;
+/// Florida night is 22:00 to 06:00, so the plant has a 16-hour day.
+const DAY_MINUTES: f64 = 16.0 * 60.0;
+/// Extra daytime output so walking to the plant does not drain the store.
+const WATER_PLANT_MARGIN: f64 = 1.25;
+
+/// Scale one desalination room so 16 daytime hours replace a day of hotel
+/// water and drinking water for everyone aboard.
+pub fn water_plant_scale() -> f64 {
+    let daily = POPULATION as f64 * (HOTEL_WATER_L_PER_PERSON_DAY + DRINK_L_PER_PERSON_DAY);
+    let daytime = (DAY_MINUTES / DESAL_BATCH_MINUTES) * DESAL_BATCH_FRESH_L;
+    (daily / daytime * WATER_PLANT_MARGIN).max(1.0)
+}
+
+/// Litres one living person uses in a day, hotel water plus the drinking allowance.
+pub fn water_l_per_person_day() -> f64 {
+    HOTEL_WATER_L_PER_PERSON_DAY + DRINK_L_PER_PERSON_DAY
+}
+
 pub const ENGINE_REPAIR_MINUTES: u32 = 30;
 /// About one trip per set in two weeks of minutes.
 const TRIP_PERIOD_MINUTES: u64 = 20_160;

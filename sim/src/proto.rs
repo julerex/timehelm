@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::{authorize, Command, Role, ViewOnly};
 use crate::florida::format_unix_florida;
 use crate::kinds::{Activity, Good, RoomKind};
+use crate::support::water_l_per_person_day;
 use crate::world::{PowerReport, World};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -184,7 +185,7 @@ impl World {
             water_l,
             edible_kg,
             food_days: edible_kg / (crew_n * 0.6),
-            water_days: water_l / (crew_n * 3.0),
+            water_days: water_l / (crew_n * water_l_per_person_day()),
             power_supply_kwh: self.power.supply_kwh,
             power_demand_kwh: self.power.demand_kwh,
         }

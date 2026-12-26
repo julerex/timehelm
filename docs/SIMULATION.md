@@ -110,7 +110,7 @@ Fishing adds 8 kg per living on-shift fisher per day into the cold store, and on
 
 Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put while the hotel refrigeration load is fully served. If that load is short, cold stores spoil at the same 2 percent.
 
-The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 3.
+The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 253, the 250 L hotel draw plus the 3 L drinking allowance.
 
 ## Power, water, and waste
 
@@ -127,11 +127,13 @@ The main plant is six dual-fuel sets in the engine rooms: three at 16 030 kW and
 7. Desalination
 8. Hydroponics (0.0008 kWh per m² per minute, about 48 W/m²)
 
-Hotel water use is 250 L per living person per day, drawn after drinking. Ninety percent of that draw becomes wastewater in the treatment room. Laundry wastewater is collected there too. A staffed, powered plant treats 80 L per minute and discharges the treated water. Fresh water made in a desalination room is pumped to the first water store at up to 2 000 L per minute while the hotel pumps have power. People still drink only from a water store.
+Hotel water use is 250 L per living person per day, drawn after drinking. Ninety percent of that draw becomes wastewater in the treatment room. Laundry wastewater is collected there too. A staffed, powered plant treats 80 L per minute, times the water-plant scale, and discharges the treated water. Fresh water made in a desalination room is pumped to the first water store at up to 2 000 L per minute, times that same scale, while the hotel pumps have power. People still drink only from a water store.
 
-These hotel loads use the living people on this world. Ten thousand people aboard raise HVAC, hotel power, water, and sewage. The machinery is unchanged.
+The published desalination batch stays 1 000 L seawater to 450 L fresh water in 30 minutes, at 3.5 kWh per m³. One desalination room has to replace hotel water for 10,000 people during the 16-hour Florida day, because the watch sleeps from 22:00 to 06:00. The plant therefore multiplies each batch, its energy, the transfer rate, and the treatment rate by that scale, with a quarter extra so walks to the plant do not drain the store.
 
-A set, the switchgear, or the HVAC plant can trip on a deterministic hash of the seed and the minute, about once in two weeks per item. A tripped engine stays down until an on-shift engineering crew member stands in that engine room for 30 minutes. Switchgear recovers when an engineering watch is in an electrical room. HVAC recovers when an engineering watch is in machinery or switchgear.
+These hotel loads use the living people on this world. Ten thousand people aboard raise HVAC, hotel power, water, and sewage.
+
+A set, the switchgear, or the HVAC plant can trip on a deterministic hash of the seed and the minute, about once in two weeks per item. A tripped engine stays down until an engineering crew member who is on duty stands in that engine room for 30 minutes. On duty means a station, a watch, and a Florida minute outside night. Switchgear recovers when an on-duty engineering watch is in an electrical room. HVAC recovers when an on-duty engineering watch is in machinery or switchgear. Night leaves those repairs stopped.
 
 A job asks for `energy_kwh * 60 / duration` only when it is already running, or when a living on-shift assignee is in the room and its inputs are in stock. Progress equals 60 seconds times the fraction of requested power it received, times the staff rate in Goods and recipes. Hydroponic lights therefore drop before the clinic, HVAC, and the galley.
 
