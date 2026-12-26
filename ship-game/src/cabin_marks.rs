@@ -53,6 +53,12 @@ pub fn door_placements(rooms: &[&RoomView]) -> Vec<DoorPlacement> {
     let mut doors = Vec::new();
     for (index, room) in rooms.iter().enumerate() {
         for other in rooms.iter().skip(index + 1) {
+            if cabin_gap(bounds(&room.polygon), bounds(&other.polygon)).is_some() {
+                continue;
+            }
+            if cabin_pair_is_gapped(room, other) {
+                continue;
+            }
             let Some(shared) = shared_edge_span(&room.polygon, &other.polygon) else {
                 continue;
             };
@@ -274,6 +280,12 @@ fn doorway_for(room: &RoomView, rooms: &[&RoomView]) -> Option<[f32; 2]> {
         if other.id == room.id {
             continue;
         }
+        if cabin_gap(bounds(&room.polygon), bounds(&other.polygon)).is_some() {
+            continue;
+        }
+        if cabin_pair_is_gapped(room, other) {
+            continue;
+        }
         let Some(span) = shared_edge_span(&room.polygon, &other.polygon) else {
             continue;
         };
@@ -479,6 +491,30 @@ fn runner_rect(rect: [f32; 4]) -> Option<[f32; 4]> {
     (carpet[2] - carpet[0] > 0.4 && carpet[3] - carpet[1] > 0.4).then_some(carpet)
 }
 
+fn cabin_pair_is_gapped(a: &RoomView, b: &RoomView) -> bool {
+    let cabin = |room: &RoomView| room.kind == RoomKind::Berth || room.name == "Balcony";
+    if !(cabin(a) || cabin(b)) {
+        return false;
+    }
+    let left = bounds(&a.polygon);
+    let right = bounds(&b.polygon);
+    let dx = if left[2] < right[0] {
+        right[0] - left[2]
+    } else if right[2] < left[0] {
+        left[0] - right[2]
+    } else {
+        0.0
+    };
+    let dy = if left[3] < right[1] {
+        right[1] - left[3]
+    } else if right[3] < left[1] {
+        left[1] - right[3]
+    } else {
+        0.0
+    };
+    dx.max(dy) > 0.05
+}
+
 fn cabin_gap(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let y0 = a[1].max(b[1]);
     let y1 = a[3].min(b[3]);
@@ -486,25 +522,25 @@ fn cabin_gap(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let x1 = a[2].min(b[2]);
     if a[2] <= b[0] {
         let gap = b[0] - a[2];
-        if (0.8..=3.2).contains(&gap) && y1 - y0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && y1 - y0 > 1.2 {
             return Some([a[2], y0, b[0], y1]);
         }
     }
     if b[2] <= a[0] {
         let gap = a[0] - b[2];
-        if (0.8..=3.2).contains(&gap) && y1 - y0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && y1 - y0 > 1.2 {
             return Some([b[2], y0, a[0], y1]);
         }
     }
     if a[3] <= b[1] {
         let gap = b[1] - a[3];
-        if (0.8..=3.2).contains(&gap) && x1 - x0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && x1 - x0 > 2.5 {
             return Some([x0, a[3], x1, b[1]]);
         }
     }
     if b[3] <= a[1] {
         let gap = a[1] - b[3];
-        if (0.8..=3.2).contains(&gap) && x1 - x0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && x1 - x0 > 2.5 {
             return Some([x0, b[3], x1, a[1]]);
         }
     }
@@ -706,16 +742,39 @@ mod tests {
         let left = room(
             0,
             RoomKind::Berth,
-            vec![[0.0, 0.0], [4.4, 0.0], [4.4, 7.2], [0.0, 7.2]],
+            vec![[0.0, 0.0], [3.0, 0.0], [3.0, 6.3], [0.0, 6.3]],
         );
         let right = room(
             1,
             RoomKind::Berth,
-            vec![[5.6, 0.0], [10.0, 0.0], [10.0, 7.2], [5.6, 7.2]],
+            vec![[3.12, 0.0], [6.12, 0.0], [6.12, 6.3], [3.12, 6.3]],
         );
         let rooms = [&left, &right];
         assert!(door_placements(&rooms).is_empty());
         let bulk = bulkhead_mesh(&rooms).expect("bulkhead");
         assert!(mesh_max_z(&bulk) > 2.0);
+
+        let left_balcony = room(
+            2,
+            RoomKind::Corridor,
+            vec![[0.0, 0.0], [3.0, 0.0], [3.0, 1.53], [0.0, 1.53]],
+        );
+        let right_balcony = room(
+            3,
+            RoomKind::Corridor,
+            vec![[3.12, 0.0], [6.12, 0.0], [6.12, 1.53], [3.12, 1.53]],
+        );
+        let left_balcony = RoomView {
+            name: "Balcony".to_string(),
+            ..left_balcony
+        };
+        let right_balcony = RoomView {
+            name: "Balcony".to_string(),
+            ..right_balcony
+        };
+        let balconies = [&left_balcony, &right_balcony];
+        assert!(door_placements(&balconies).is_empty());
+        let balcony_bulk = bulkhead_mesh(&balconies);
+        assert!(balcony_bulk.is_none());
     }
 }

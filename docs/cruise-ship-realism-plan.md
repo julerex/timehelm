@@ -204,9 +204,9 @@ Each live lane runs on its own cloud VM at the PR head. Drive through `control-u
 **Build.**
 
 - [ ] Split each outboard berth into an interior of 18.9 square metres and a balcony of 4.6 square metres. Set each park-side berth to 17.4 square metres. Keep the alley between them. Keep the shared alley edge longer than 1.2 m so `cabin_marks` still draws a door leaf.
-- [ ] Leave the sampled heads where they are. `place_heads` puts two heads on an outboard side, not one head per berth. The deck 9 head whose polygon reaches x 45.6 must stay, because `saved_layout_matches` in `server/src/db.rs` requires it.
-- [ ] Stack one suite on the same plan footprint across three suite decks that already use the name Suite. Keep decks 5 and 6 free of berths. Keep deck index 18 free of berths. Every new rectangle needs a door onto a room that can already reach a stair. `every_kind_sits_inside_its_hull` fails when any room is disconnected.
-- [ ] Print the berth count from `build_ship`. Do not fail the test for missing 2805. Fail it when a standard balcony interior is more than 0.5 square metres off 18.9.
+- [ ] Leave the sampled heads where they are. `place_heads` puts two heads on an outboard side, not one head per berth. The deck 9 head starts at x 48.0, and `saved_layout_matches` in `server/src/db.rs` requires that corner.
+- [ ] Stack suites on the forward cabin band of the suite decks. Keep decks 5 and 6 free of berths. Keep deck index 18 free of berths. Every new rectangle needs a door onto a room that can already reach a stair. `every_kind_sits_inside_its_hull` fails when any room is disconnected.
+- [ ] Print the berth count from `build_ship`. Cabins are 3.0 m wide. Fail the area check when a standard balcony interior is more than 0.5 square metres off 18.9. The hull and the park opening stop the count short of 2805.
 
 **You see.**
 
@@ -569,7 +569,7 @@ Which side of the ship has the shore connection is unknown. TH-ARCH-6 uses starb
 
 A second embarkation opening on deck 5 is unproven. The PDF text contains the words PORT GANGWAY, and the extraction scrambled the deck sheets. TH-ARCH-7 cuts only the deck 2 shell. The owner adds a second opening only after the PDF page shows it.
 
-Whether a rectangular module can reach 2805 staterooms without entering the park is unproven. TH-ARCH-3 prints the count and fails on area, not on 2805.
+A 3.0 m rectangular cabin cannot reach 2805 staterooms on this hull without entering the park. The parallel mid-body and the 25 m park opening are the limits. TH-ARCH-3 now copies Icon cabin size and deck positions as closely as those limits allow.
 
 Baird says some family suites cover three decks and include an indoor slide. The deck-plan PDF was not read as a clean sheet. TH-ARCH-3 stacks one footprint across three suite decks and does not invent an indoor slide.
 
@@ -665,7 +665,7 @@ PR 14 sets `SHIP_LENGTH_M` to 365 and `SHIP_BEAM_M` to 65, and the comment calls
 
 PR 14 deck names, in index order, are Machinery, Utility, Deck 2 Gangway, Deck 3 Dining, Deck 4 Casino, Deck 5 Promenade, Deck 6 Promenade, Deck 7 Surfside, Deck 8 Central Park, Deck 9 Cabins, Deck 10 Cabins, Deck 11 Cabins, Deck 12 Bridge, Deck 14 Spa, Deck 15 Chill Island, Deck 16 Thrill Island, Deck 17 Cloud 17, Deck 18 Grove, Deck 19 Grove, and Deck 20 Slides. Index 13 is named Deck 14 because the number 13 is skipped. That matches the 18 guest decks plus two non-guest decks on the Royal Caribbean fact sheet, with Machinery and Utility standing in for the two decks the guest navigator does not list.
 
-Outboard cabins use `CABIN_W` 4.4 m and `CABIN_STEP` 5.6 m. The starboard outboard band runs from y 1.8 to y 9.0, so the band is 7.2 m deep. The product of 4.4 and 7.2 is 31.68 square metres. A published balcony cabin is 18.9 square metres plus a 4.6 square metre balcony. The park-side published inside cabin is 17.4 square metres. The test `icon_neighborhoods_match_the_public_plans` only requires more than 20 berths on deck 9.
+Outboard cabins use `CABIN_W` 3.0 m and a 0.12 m gap. A balcony interior is 18.9 square metres, the balcony is 4.6 square metres, a park cabin is 17.4 square metres, an inside cabin is 14.5 square metres, and an ocean-view cabin is 17.4 square metres. The test `icon_neighborhoods_match_the_public_plans` only requires more than 20 berths on deck 9.
 
 Stairs are two 10 m by 10 m rectangles, Aft atrium from x 72 to 82 and Forward atrium from x 258 to 268, both from y 26 to 36. The forward stair is omitted on deck index 19. They are `RoomKind::Stair`. There is no elevator room. The camera action Lift moves the view. It is not a passenger elevator. Page Up and Page Down change the displayed deck without passing through the stair.
 

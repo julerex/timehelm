@@ -733,7 +733,7 @@ fn saved_layout_matches(world: &World) -> bool {
                 && room
                     .polygon
                     .iter()
-                    .any(|point| (point[0] - (40.0 + 5.6)).abs() < 0.2)
+                    .any(|point| (point[0] - 48.0).abs() < 0.2)
         })
 }
 
