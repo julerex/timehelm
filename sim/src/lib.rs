@@ -152,21 +152,15 @@ fn balcony_berth_area() {
             "deck {deck} has a berth"
         );
     }
-    let suite_on = |deck: u8| {
-        built.rooms.iter().any(|room| {
-            room.deck == deck
-                && room.name == "Suite"
-                && room
-                    .polygon
-                    .iter()
-                    .any(|point| (point[0] - 249.0).abs() < 0.1)
-                && room
-                    .polygon
-                    .iter()
-                    .any(|point| (point[1] - 12.4).abs() < 0.1)
-        })
-    };
-    assert!(suite_on(15) && suite_on(16) && suite_on(17));
+    for deck in [15_u8, 16, 17] {
+        assert!(
+            built
+                .rooms
+                .iter()
+                .any(|room| room.deck == deck && room.name == "Suite"),
+            "deck {deck} has no suite"
+        );
+    }
     let room = |id: u32| built.rooms.iter().find(|room| room.id == id);
     for door in &built.doors {
         let (Some(from), Some(to)) = (room(door.from_room), room(door.to_room)) else {

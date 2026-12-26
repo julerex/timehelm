@@ -53,6 +53,9 @@ pub fn door_placements(rooms: &[&RoomView]) -> Vec<DoorPlacement> {
     let mut doors = Vec::new();
     for (index, room) in rooms.iter().enumerate() {
         for other in rooms.iter().skip(index + 1) {
+            if cabin_gap(bounds(&room.polygon), bounds(&other.polygon)).is_some() {
+                continue;
+            }
             let Some(shared) = shared_edge_span(&room.polygon, &other.polygon) else {
                 continue;
             };
@@ -274,6 +277,9 @@ fn doorway_for(room: &RoomView, rooms: &[&RoomView]) -> Option<[f32; 2]> {
         if other.id == room.id {
             continue;
         }
+        if cabin_gap(bounds(&room.polygon), bounds(&other.polygon)).is_some() {
+            continue;
+        }
         let Some(span) = shared_edge_span(&room.polygon, &other.polygon) else {
             continue;
         };
@@ -486,25 +492,25 @@ fn cabin_gap(a: [f32; 4], b: [f32; 4]) -> Option<[f32; 4]> {
     let x1 = a[2].min(b[2]);
     if a[2] <= b[0] {
         let gap = b[0] - a[2];
-        if (0.8..=3.2).contains(&gap) && y1 - y0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && y1 - y0 > 2.5 {
             return Some([a[2], y0, b[0], y1]);
         }
     }
     if b[2] <= a[0] {
         let gap = a[0] - b[2];
-        if (0.8..=3.2).contains(&gap) && y1 - y0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && y1 - y0 > 2.5 {
             return Some([b[2], y0, a[0], y1]);
         }
     }
     if a[3] <= b[1] {
         let gap = b[1] - a[3];
-        if (0.8..=3.2).contains(&gap) && x1 - x0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && x1 - x0 > 2.5 {
             return Some([x0, a[3], x1, b[1]]);
         }
     }
     if b[3] <= a[1] {
         let gap = a[1] - b[3];
-        if (0.8..=3.2).contains(&gap) && x1 - x0 > 2.5 {
+        if (0.08..=3.2).contains(&gap) && x1 - x0 > 2.5 {
             return Some([x0, b[3], x1, a[1]]);
         }
     }
@@ -706,12 +712,12 @@ mod tests {
         let left = room(
             0,
             RoomKind::Berth,
-            vec![[0.0, 0.0], [4.4, 0.0], [4.4, 7.2], [0.0, 7.2]],
+            vec![[0.0, 0.0], [3.0, 0.0], [3.0, 6.3], [0.0, 6.3]],
         );
         let right = room(
             1,
             RoomKind::Berth,
-            vec![[5.6, 0.0], [10.0, 0.0], [10.0, 7.2], [5.6, 7.2]],
+            vec![[3.12, 0.0], [6.12, 0.0], [6.12, 6.3], [3.12, 6.3]],
         );
         let rooms = [&left, &right];
         assert!(door_placements(&rooms).is_empty());

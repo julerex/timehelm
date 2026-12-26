@@ -14,8 +14,8 @@
 //!
 //! A room is one rectangle of one kind, and a shared edge is a door. That is
 //! why private bathrooms are their own rooms, why a casino is a named
-//! corridor, and why the 2,805 staterooms are a 4.4 m module along the real
-//! cabin bands. Fishing has no Icon venue; the sim still needs one station.
+//! corridor, and why staterooms are 3.0 m wide on the real cabin bands.
+//! Fishing has no Icon venue; the sim still needs one station.
 
 use crate::cores::{
     escalator_deck, Footprint, AFT_ELEVATOR, AFT_STAIR, ESCALATOR, FWD_ELEVATOR, FWD_LAST_DECK,
@@ -57,24 +57,51 @@ pub const DECK_NAMES: [&str; DECK_COUNT] = [
     "Deck 20 Slides",
 ];
 
+/// Guest cabins are 3.0 m along the ship. Depth follows the published areas:
+/// balcony interior 18.9 m², balcony 4.6 m², park cabin 17.4 m², inside 14.5 m².
+const CABIN_W: f32 = 3.0;
+const CABIN_GAP: f32 = 0.12;
+const INTERIOR_M2: f32 = 18.9;
+const BALCONY_M2: f32 = 4.6;
+const PARK_BERTH_M2: f32 = 17.4;
+const INSIDE_M2: f32 = 14.5;
+const OCEANVIEW_M2: f32 = 17.4;
+const INTERIOR_DEPTH_M: f32 = INTERIOR_M2 / CABIN_W;
+const BALCONY_DEPTH_M: f32 = BALCONY_M2 / CABIN_W;
+const PARK_DEPTH_M: f32 = PARK_BERTH_M2 / CABIN_W;
+const INSIDE_DEPTH_M: f32 = INSIDE_M2 / CABIN_W;
+const OCEANVIEW_DEPTH_M: f32 = OCEANVIEW_M2 / CABIN_W;
+const ALLEY_DEPTH_M: f32 = 2.10;
+
 /// Outboard faces pulled inside the 57.8 m deckhouse. The bridge is wider, so the
-/// same faces still clear its shell. Decks 0 and 1 compress these bands again.
-const BALCONY_DEPTH_M: f32 = 2.05;
-const INTERIOR_DEPTH_M: f32 = 3.7;
-const STBD_CABIN_Y0: f32 = 4.6;
-const STBD_CABIN_Y1: f32 = STBD_CABIN_Y0 + BALCONY_DEPTH_M + INTERIOR_DEPTH_M;
+/// same faces still clear its shell.
+const STBD_BALCONY_Y0: f32 = 4.25;
+const STBD_BALCONY_Y1: f32 = STBD_BALCONY_Y0 + BALCONY_DEPTH_M;
+const STBD_CABIN_Y0: f32 = STBD_BALCONY_Y1;
+const STBD_CABIN_Y1: f32 = STBD_CABIN_Y0 + INTERIOR_DEPTH_M;
 const STBD_HALL_Y0: f32 = STBD_CABIN_Y1;
-const STBD_HALL_Y1: f32 = 12.4;
-const IN_STBD_Y0: f32 = 12.4;
-const IN_STBD_Y1: f32 = 19.2;
+const STBD_HALL_Y1: f32 = STBD_HALL_Y0 + ALLEY_DEPTH_M;
+const IN_STBD_Y0: f32 = STBD_HALL_Y1;
+const IN_STBD_Y1: f32 = IN_STBD_Y0 + PARK_DEPTH_M;
 const SPINE_Y0: f32 = 26.0;
 const SPINE_Y1: f32 = 36.0;
-const IN_PORT_Y0: f32 = 45.8;
-const IN_PORT_Y1: f32 = 52.6;
-const PORT_HALL_Y0: f32 = 52.6;
-const PORT_CABIN_Y1: f32 = 61.2;
-const PORT_CABIN_Y0: f32 = PORT_CABIN_Y1 - BALCONY_DEPTH_M - INTERIOR_DEPTH_M;
-const PORT_HALL_Y1: f32 = PORT_CABIN_Y0;
+const IN_PORT_Y1: f32 = 50.95;
+const IN_PORT_Y0: f32 = IN_PORT_Y1 - PARK_DEPTH_M;
+const PORT_HALL_Y0: f32 = IN_PORT_Y1;
+const PORT_HALL_Y1: f32 = PORT_HALL_Y0 + ALLEY_DEPTH_M;
+const PORT_CABIN_Y0: f32 = PORT_HALL_Y1;
+const PORT_CABIN_Y1: f32 = PORT_CABIN_Y0 + INTERIOR_DEPTH_M;
+const PORT_BALCONY_Y0: f32 = PORT_CABIN_Y1;
+const PORT_BALCONY_Y1: f32 = PORT_BALCONY_Y0 + BALCONY_DEPTH_M;
+
+/// Decks 0 and 1 keep the older service bands. `seat` compresses them onto the
+/// 48.5 m waterline, and the workshops already sit on those faces.
+const SERVICE_STBD_CABIN_Y0: f32 = 4.6;
+const SERVICE_STBD_CABIN_Y1: f32 = 10.35;
+const SERVICE_STBD_HALL_Y0: f32 = 10.35;
+const SERVICE_STBD_HALL_Y1: f32 = 12.4;
+const SERVICE_PORT_HALL_Y0: f32 = 52.6;
+const SERVICE_PORT_HALL_Y1: f32 = 55.45;
 
 const AFT_X0: f32 = AFT_STAIR.x0;
 const AFT_X1: f32 = AFT_ELEVATOR.x1;
@@ -82,9 +109,11 @@ const FWD_X0: f32 = FWD_STAIR.x0;
 const FWD_X1: f32 = FWD_ELEVATOR.x1;
 const HALL_X0: f32 = 36.0;
 const HALL_X1: f32 = 292.0;
-
-const CABIN_W: f32 = 4.4;
-const CABIN_STEP: f32 = 5.6;
+/// Parallel mid-body of the deckhouse. Balcony rectangles stay inside the shell here.
+const CABIN_X0: f32 = 18.0;
+const CABIN_X1: f32 = 294.0;
+const PARK_AFT_X: f32 = 118.0;
+const PARK_FWD_X: f32 = 242.0;
 
 /// A lifeboat bay. `y` is the davit, on the deckhouse shell.
 #[derive(Clone, Copy, Debug)]
@@ -239,7 +268,58 @@ fn place_shaft(
 }
 
 fn place_alleys(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
-    if deck >= 17 {
+    if deck >= 18 {
+        return Ok(());
+    }
+    if deck == 17 {
+        must(
+            drafts,
+            Draft {
+                deck,
+                kind: RoomKind::Corridor,
+                name: "Stateroom alley",
+                x0: 214.0,
+                y0: STBD_HALL_Y0,
+                x1: 300.0,
+                y1: STBD_HALL_Y1,
+            },
+        )?;
+        must(
+            drafts,
+            Draft {
+                deck,
+                kind: RoomKind::Corridor,
+                name: "Stateroom alley",
+                x0: 214.0,
+                y0: PORT_HALL_Y0,
+                x1: 300.0,
+                y1: PORT_HALL_Y1,
+            },
+        )?;
+        must(
+            drafts,
+            Draft {
+                deck,
+                kind: RoomKind::Corridor,
+                name: "Stateroom alley",
+                x0: 214.0,
+                y0: STBD_HALL_Y1,
+                x1: 220.0,
+                y1: 21.0,
+            },
+        )?;
+        must(
+            drafts,
+            Draft {
+                deck,
+                kind: RoomKind::Corridor,
+                name: "Stateroom alley",
+                x0: 214.0,
+                y0: 45.0,
+                x1: 220.0,
+                y1: PORT_HALL_Y0,
+            },
+        )?;
         return Ok(());
     }
     let name = match deck {
@@ -254,10 +334,10 @@ fn place_alleys(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
             deck,
             kind: RoomKind::Corridor,
             name,
-            x0: HALL_X0,
-            y0: STBD_HALL_Y0,
-            x1: HALL_X1,
-            y1: STBD_HALL_Y1,
+            x0: hall_x0(deck),
+            y0: stbd_hall_y0(deck),
+            x1: hall_x1(deck),
+            y1: stbd_hall_y1(deck),
         },
     )?;
     must(
@@ -266,13 +346,61 @@ fn place_alleys(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
             deck,
             kind: RoomKind::Corridor,
             name,
-            x0: HALL_X0,
-            y0: PORT_HALL_Y0,
-            x1: HALL_X1,
-            y1: PORT_HALL_Y1,
+            x0: hall_x0(deck),
+            y0: port_hall_y0(deck),
+            x1: hall_x1(deck),
+            y1: port_hall_y1(deck),
         },
     )?;
     Ok(())
+}
+
+fn hall_x0(deck: u8) -> f32 {
+    if deck <= 1 {
+        HALL_X0
+    } else {
+        CABIN_X0
+    }
+}
+
+fn hall_x1(deck: u8) -> f32 {
+    if deck <= 1 {
+        HALL_X1
+    } else {
+        CABIN_X1
+    }
+}
+
+fn stbd_hall_y0(deck: u8) -> f32 {
+    if deck <= 1 {
+        SERVICE_STBD_HALL_Y0
+    } else {
+        STBD_HALL_Y0
+    }
+}
+
+fn stbd_hall_y1(deck: u8) -> f32 {
+    if deck <= 1 {
+        SERVICE_STBD_HALL_Y1
+    } else {
+        STBD_HALL_Y1
+    }
+}
+
+fn port_hall_y0(deck: u8) -> f32 {
+    if deck <= 1 {
+        SERVICE_PORT_HALL_Y0
+    } else {
+        PORT_HALL_Y0
+    }
+}
+
+fn port_hall_y1(deck: u8) -> f32 {
+    if deck <= 1 {
+        SERVICE_PORT_HALL_Y1
+    } else {
+        PORT_HALL_Y1
+    }
 }
 
 fn place_atria(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
@@ -292,7 +420,7 @@ fn place_atria(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
                 kind: RoomKind::Corridor,
                 name,
                 x0,
-                y0: STBD_HALL_Y1,
+                y0: stbd_hall_y1(deck),
                 x1,
                 y1: starboard_top,
             },
@@ -306,7 +434,7 @@ fn place_atria(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
                 x0,
                 y0: SPINE_Y1,
                 x1,
-                y1: PORT_HALL_Y0,
+                y1: port_hall_y0(deck),
             },
         )?;
     }
@@ -559,9 +687,9 @@ fn utility(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Sewing,
             "Sewing workshop",
             90.0,
-            STBD_CABIN_Y0,
+            SERVICE_STBD_CABIN_Y0,
             140.0,
-            STBD_CABIN_Y1,
+            SERVICE_STBD_CABIN_Y1,
         ),
     )?;
     must(
@@ -571,9 +699,9 @@ fn utility(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Laundry,
             "Laundry",
             148.0,
-            STBD_CABIN_Y0,
+            SERVICE_STBD_CABIN_Y0,
             198.0,
-            STBD_CABIN_Y1,
+            SERVICE_STBD_CABIN_Y1,
         ),
     )?;
     must(
@@ -583,9 +711,9 @@ fn utility(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Mess,
             "Crew mess",
             206.0,
-            STBD_CABIN_Y0,
+            SERVICE_STBD_CABIN_Y0,
             252.0,
-            STBD_CABIN_Y1,
+            SERVICE_STBD_CABIN_Y1,
         ),
     )
 }
@@ -598,14 +726,22 @@ fn stores(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::ColdStore,
             "Cold store",
             90.0,
-            12.4,
+            STBD_HALL_Y1,
             145.0,
             26.0,
         ),
     )?;
     must(
         drafts,
-        room(2, RoomKind::DryStore, "Dry store", 150.0, 12.4, 205.0, 26.0),
+        room(
+            2,
+            RoomKind::DryStore,
+            "Dry store",
+            150.0,
+            STBD_HALL_Y1,
+            205.0,
+            26.0,
+        ),
     )?;
     must(
         drafts,
@@ -614,7 +750,7 @@ fn stores(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::TimberStore,
             "Timber store",
             210.0,
-            12.4,
+            STBD_HALL_Y1,
             252.0,
             26.0,
         ),
@@ -628,7 +764,7 @@ fn stores(drafts: &mut Vec<Draft>) -> Result<(), String> {
             90.0,
             36.0,
             150.0,
-            52.6,
+            PORT_HALL_Y0,
         ),
     )
 }
@@ -642,19 +778,35 @@ fn dining_deck(drafts: &mut Vec<Draft>, lower: bool) -> Result<(), String> {
             RoomKind::Restaurant,
             "Main Dining Room",
             36.0,
-            12.4,
+            STBD_HALL_Y1,
             AFT_X0,
-            52.6,
+            PORT_HALL_Y0,
         ),
     )?;
     if lower {
         must(
             drafts,
-            room(deck, RoomKind::Galley, "Galley", 90.0, 12.4, 148.0, 26.0),
+            room(
+                deck,
+                RoomKind::Galley,
+                "Galley",
+                90.0,
+                STBD_HALL_Y1,
+                148.0,
+                26.0,
+            ),
         )?;
         must(
             drafts,
-            room(deck, RoomKind::Bakery, "Bakery", 90.0, 36.0, 148.0, 52.6),
+            room(
+                deck,
+                RoomKind::Bakery,
+                "Bakery",
+                90.0,
+                36.0,
+                148.0,
+                PORT_HALL_Y0,
+            ),
         )?;
         must(
             drafts,
@@ -663,7 +815,7 @@ fn dining_deck(drafts: &mut Vec<Draft>, lower: bool) -> Result<(), String> {
                 RoomKind::Clinic,
                 "Medical Center",
                 160.0,
-                12.4,
+                STBD_HALL_Y1,
                 214.0,
                 26.0,
             ),
@@ -677,7 +829,7 @@ fn dining_deck(drafts: &mut Vec<Draft>, lower: bool) -> Result<(), String> {
                 160.0,
                 36.0,
                 214.0,
-                52.6,
+                PORT_HALL_Y0,
             ),
         )?;
         forward_block(drafts, deck, RoomKind::Corridor, "Music Hall")?;
@@ -753,9 +905,9 @@ fn surfside(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Mess,
             "Surfside Eatery",
             36.0,
-            14.0,
+            STBD_HALL_Y1,
             AFT_X0,
-            52.0,
+            PORT_HALL_Y0,
         ),
     )?;
     must(
@@ -765,9 +917,9 @@ fn surfside(drafts: &mut Vec<Draft>) -> Result<(), String> {
             RoomKind::Corridor,
             "Water's Edge",
             AFT_X1,
-            14.0,
+            STBD_HALL_Y1,
             130.0,
-            52.0,
+            PORT_HALL_Y0,
         ),
     )?;
     must(
@@ -1018,9 +1170,9 @@ fn grove(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
             RoomKind::Corridor,
             "The Grove",
             214.0,
-            20.0,
+            21.0,
             FWD_X0,
-            46.0,
+            45.0,
         ),
     )?;
     must(
@@ -1035,16 +1187,6 @@ fn grove(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
             44.0,
         ),
     )?;
-    if deck == 17 {
-        must(
-            drafts,
-            room(deck, RoomKind::Berth, "Suite", 220.0, 12.0, 232.0, 20.0),
-        )?;
-        must(
-            drafts,
-            room(deck, RoomKind::Berth, "Suite", 220.0, 46.0, 232.0, 54.0),
-        )?;
-    }
     Ok(())
 }
 
@@ -1147,84 +1289,74 @@ fn forward_block(
     must(drafts, room(deck, kind, name, 274.0, 24.0, 322.0, 42.0))
 }
 
+const HEAD_W: f32 = 4.2;
+const HEAD_X: [f32; 2] = [48.0, 220.0];
+
 fn place_cabins(drafts: &mut Vec<Draft>, deck: u8) {
     match deck {
-        3 | 4 | 8 | 9 | 10 | 11 | 12 | 13 => {
+        // Icon decks 3 and 4: ocean-view cabins on the shell, public rooms inboard.
+        // The published counts are 143 and 112.
+        3 => {
             place_heads(drafts, deck);
-            berth_row(drafts, deck, 40.0, 290.0, Band::StarboardShell);
-            berth_row(drafts, deck, 40.0, 290.0, Band::PortShell);
+            oceanview_row(drafts, deck, 40.0, 289.2, true);
+            oceanview_row(drafts, deck, 40.0, 289.2, false);
         }
+        4 => {
+            place_heads(drafts, deck);
+            oceanview_row(drafts, deck, 72.0, 262.0, true);
+            oceanview_row(drafts, deck, 72.0, 262.0, false);
+        }
+        // Icon deck 7: Surfside aft, balcony cabins and an interior block forward.
         7 => {
             place_heads(drafts, deck);
-            berth_row(drafts, deck, 140.0, 290.0, Band::StarboardShell);
-            berth_row(drafts, deck, 140.0, 290.0, Band::PortShell);
+            balcony_row(drafts, deck, 58.0, CABIN_X1, true);
+            balcony_row(drafts, deck, CABIN_X0, CABIN_X1, false);
+            inside_blocks(drafts, deck, 150.0, CABIN_X1);
         }
+        // Icon deck 8: park-view cabins beside the garden, interiors aft and forward.
+        8..=11 => {
+            place_heads(drafts, deck);
+            balcony_row(drafts, deck, CABIN_X0, CABIN_X1, true);
+            balcony_row(drafts, deck, CABIN_X0, CABIN_X1, false);
+            park_row(drafts, deck, PARK_AFT_X, PARK_FWD_X, true);
+            park_row(drafts, deck, PARK_AFT_X, PARK_FWD_X, false);
+            inside_blocks(drafts, deck, CABIN_X0, PARK_AFT_X - 0.4);
+            inside_blocks(drafts, deck, PARK_FWD_X + 0.4, CABIN_X1);
+        }
+        // Icon decks 12 and 14: same bands, spa and the bridge occupy the forward inboard.
+        12 | 13 => {
+            place_heads(drafts, deck);
+            balcony_row(drafts, deck, CABIN_X0, CABIN_X1, true);
+            balcony_row(drafts, deck, CABIN_X0, CABIN_X1, false);
+            park_row(drafts, deck, PARK_AFT_X, PARK_FWD_X, true);
+            park_row(drafts, deck, PARK_AFT_X, PARK_FWD_X, false);
+            inside_blocks(drafts, deck, CABIN_X0, PARK_AFT_X - 0.4);
+            inside_blocks(drafts, deck, PARK_FWD_X + 0.4, CABIN_X1);
+        }
+        // Icon decks 16–18: suites forward. Deck 15 is a pool deck.
+        15 => place_suites(drafts, deck, 11, true),
+        16 => place_suites(drafts, deck, 8, true),
+        17 => place_suites(drafts, deck, 4, false),
         _ => {}
-    }
-    if matches!(deck, 8..=13) {
-        berth_row(drafts, deck, 40.0, 290.0, Band::StarboardPark);
-        berth_row(drafts, deck, 40.0, 290.0, Band::PortPark);
-    }
-    if matches!(deck, 15..=17) {
-        let _ = try_add(
-            drafts,
-            room(
-                deck,
-                RoomKind::Berth,
-                "Suite",
-                SUITE_X0,
-                12.4,
-                SUITE_X1,
-                20.0,
-            ),
-        );
-    }
-    if matches!(deck, 15 | 16) {
-        for x0 in [276.0, 290.0] {
-            let _ = try_add(
-                drafts,
-                room(
-                    deck,
-                    RoomKind::Berth,
-                    "Suite",
-                    x0,
-                    IN_STBD_Y0,
-                    x0 + 8.0,
-                    IN_STBD_Y1,
-                ),
-            );
-            let _ = try_add(
-                drafts,
-                room(
-                    deck,
-                    RoomKind::Berth,
-                    "Suite",
-                    x0,
-                    IN_PORT_Y0,
-                    x0 + 8.0,
-                    IN_PORT_Y1,
-                ),
-            );
-        }
-        let _ = try_add(
-            drafts,
-            room(
-                deck,
-                RoomKind::Head,
-                "Head",
-                276.0,
-                STBD_CABIN_Y0,
-                282.0,
-                STBD_CABIN_Y1,
-            ),
-        );
     }
 }
 
+/// Interior row on the alley, plus a second row toward the spine when the beam allows.
+fn inside_blocks(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32) {
+    let inner_x0 = x0 + CABIN_W + CABIN_GAP;
+    if inner_x0 + CABIN_W < x1 {
+        inner_inside_row(drafts, deck, inner_x0, x1, true);
+        inner_inside_row(drafts, deck, inner_x0, x1, false);
+    }
+    inside_row(drafts, deck, inner_x0, x1, true);
+    inside_row(drafts, deck, inner_x0, x1, false);
+}
+
 fn place_heads(drafts: &mut Vec<Draft>, deck: u8) {
-    // On the cabin-module grid, so a bath replaces one berth instead of
-    // overlapping two and leaving a bare patch of hull.
-    for x0 in [40.0 + CABIN_STEP, 40.0 + CABIN_STEP * 34.0] {
+    for x0 in HEAD_X {
+        if cabin_blocked(x0, x0 + HEAD_W) {
+            continue;
+        }
         let _ = try_add(
             drafts,
             room(
@@ -1233,7 +1365,7 @@ fn place_heads(drafts: &mut Vec<Draft>, deck: u8) {
                 "Head",
                 x0,
                 STBD_CABIN_Y0,
-                x0 + CABIN_W,
+                x0 + HEAD_W,
                 STBD_CABIN_Y1,
             ),
         );
@@ -1245,66 +1377,71 @@ fn place_heads(drafts: &mut Vec<Draft>, deck: u8) {
                 "Head",
                 x0,
                 PORT_CABIN_Y0,
-                x0 + CABIN_W,
+                x0 + HEAD_W,
                 PORT_CABIN_Y1,
             ),
         );
     }
 }
 
-const INTERIOR_M2: f32 = 18.9;
-const BALCONY_M2: f32 = 4.6;
-const PARK_BERTH_M2: f32 = 17.4;
-const PARK_DEPTH_M: f32 = 4.35;
-const SUITE_X0: f32 = 249.0;
-const SUITE_X1: f32 = 257.0;
-
-#[derive(Clone, Copy)]
-enum Band {
-    StarboardShell,
-    PortShell,
-    StarboardPark,
-    PortPark,
-}
-
-fn berth_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, band: Band) {
-    match band {
-        Band::StarboardShell => shell_berths(drafts, deck, x0, x1, true),
-        Band::PortShell => shell_berths(drafts, deck, x0, x1, false),
-        Band::StarboardPark => {
-            park_berths(drafts, deck, x0, x1, IN_STBD_Y0, IN_STBD_Y0 + PARK_DEPTH_M)
+fn place_suites(drafts: &mut Vec<Draft>, deck: u8, per_side: usize, outboard: bool) {
+    let (stbd_y0, stbd_y1, port_y0, port_y1) = if outboard {
+        (STBD_CABIN_Y0, STBD_CABIN_Y1, PORT_CABIN_Y0, PORT_CABIN_Y1)
+    } else {
+        (IN_STBD_Y0, IN_STBD_Y1, IN_PORT_Y0, IN_PORT_Y1)
+    };
+    let mut starboard = 0;
+    let mut port = 0;
+    let mut x = if outboard { 220.0 } else { 220.4 };
+    while (starboard < per_side || port < per_side) && x + 6.0 <= CABIN_X1 {
+        if let Some(cut) = crossing_cut(x, x + 6.0) {
+            x = cut + CABIN_GAP;
+            continue;
         }
-        Band::PortPark => park_berths(drafts, deck, x0, x1, IN_PORT_Y1 - PARK_DEPTH_M, IN_PORT_Y1),
+        let blocked_core = !outboard && in_core(x, x + 6.0);
+        if !blocked_core {
+            if starboard < per_side
+                && try_add(
+                    drafts,
+                    room(deck, RoomKind::Berth, "Suite", x, stbd_y0, x + 6.0, stbd_y1),
+                )
+            {
+                starboard += 1;
+            }
+            if port < per_side
+                && try_add(
+                    drafts,
+                    room(deck, RoomKind::Berth, "Suite", x, port_y0, x + 6.0, port_y1),
+                )
+            {
+                port += 1;
+            }
+        }
+        x += 6.4;
     }
 }
 
-fn shell_berths(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
-    let interior_w = INTERIOR_M2 / INTERIOR_DEPTH_M;
-    let balcony_w = BALCONY_M2 / BALCONY_DEPTH_M;
-    // Wider than the 0.8 m edge-touch, so a cabin opens on the alley only.
-    let step = interior_w + 1.25;
-    let mut x = x0;
-    while x + interior_w <= x1 {
-        if let Some(jump) = past_head(x, x + interior_w) {
-            x = jump;
-            continue;
+fn balcony_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
+    each_cabin_x(x0, x1, |x| {
+        if overlaps_head(x, x + CABIN_W) {
+            return;
         }
         let (room_y0, room_y1, balcony_y0, balcony_y1) = if starboard {
             (
-                STBD_CABIN_Y1 - INTERIOR_DEPTH_M,
-                STBD_CABIN_Y1,
                 STBD_CABIN_Y0,
-                STBD_CABIN_Y0 + BALCONY_DEPTH_M,
+                STBD_CABIN_Y1,
+                STBD_BALCONY_Y0,
+                STBD_BALCONY_Y1,
             )
         } else {
             (
                 PORT_CABIN_Y0,
-                PORT_CABIN_Y0 + INTERIOR_DEPTH_M,
-                PORT_CABIN_Y1 - BALCONY_DEPTH_M,
                 PORT_CABIN_Y1,
+                PORT_BALCONY_Y0,
+                PORT_BALCONY_Y1,
             )
         };
-        let _ = try_add(
+        let placed = try_add(
             drafts,
             room(
                 deck,
@@ -1312,61 +1449,212 @@ fn shell_berths(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: 
                 "Cabin",
                 x,
                 room_y0,
-                x + interior_w,
+                x + CABIN_W,
                 room_y1,
             ),
         );
+        if placed {
+            let _ = try_add(
+                drafts,
+                room(
+                    deck,
+                    RoomKind::Corridor,
+                    "Balcony",
+                    x,
+                    balcony_y0,
+                    x + CABIN_W,
+                    balcony_y1,
+                ),
+            );
+        }
+    });
+}
+
+fn oceanview_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
+    each_cabin_x(x0, x1, |x| {
+        if overlaps_head(x, x + CABIN_W) {
+            return;
+        }
+        let (y0, y1) = if starboard {
+            (STBD_CABIN_Y1 - OCEANVIEW_DEPTH_M, STBD_CABIN_Y1)
+        } else {
+            (PORT_CABIN_Y0, PORT_CABIN_Y0 + OCEANVIEW_DEPTH_M)
+        };
+        let _ = try_add(
+            drafts,
+            room(deck, RoomKind::Berth, "Ocean view", x, y0, x + CABIN_W, y1),
+        );
+    });
+}
+
+fn park_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
+    let (y0, y1) = if starboard {
+        (IN_STBD_Y0, IN_STBD_Y1)
+    } else {
+        (IN_PORT_Y0, IN_PORT_Y1)
+    };
+    each_cabin_x(x0, x1, |x| {
+        if in_core(x, x + CABIN_W) {
+            return;
+        }
+        let _ = try_add(
+            drafts,
+            room(deck, RoomKind::Berth, "Park cabin", x, y0, x + CABIN_W, y1),
+        );
+    });
+}
+
+fn inside_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
+    let (y0, y1) = if starboard {
+        (IN_STBD_Y0, IN_STBD_Y0 + INSIDE_DEPTH_M)
+    } else {
+        (IN_PORT_Y1 - INSIDE_DEPTH_M, IN_PORT_Y1)
+    };
+    each_cabin_x(x0, x1, |x| {
+        if in_core(x, x + CABIN_W) {
+            return;
+        }
+        let _ = try_add(
+            drafts,
+            room(
+                deck,
+                RoomKind::Berth,
+                "Interior cabin",
+                x,
+                y0,
+                x + CABIN_W,
+                y1,
+            ),
+        );
+    });
+}
+
+fn inner_inside_row(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, starboard: bool) {
+    // Second inside row, toward the spine, with a 2.1 m alley between the rows.
+    let (alley_y0, alley_y1, room_y0, room_y1) = if starboard {
+        let alley_y0 = IN_STBD_Y0 + INSIDE_DEPTH_M;
+        let alley_y1 = alley_y0 + ALLEY_DEPTH_M;
+        (alley_y0, alley_y1, alley_y1, alley_y1 + INSIDE_DEPTH_M)
+    } else {
+        let alley_y1 = IN_PORT_Y1 - INSIDE_DEPTH_M;
+        let alley_y0 = alley_y1 - ALLEY_DEPTH_M;
+        (alley_y0, alley_y1, alley_y0 - INSIDE_DEPTH_M, alley_y0)
+    };
+    if starboard && room_y1 > SPINE_Y0 - 0.05 {
+        return;
+    }
+    if !starboard && room_y0 < SPINE_Y1 + 0.05 {
+        return;
+    }
+    for (seg0, seg1) in alley_segments(x0, x1) {
         let _ = try_add(
             drafts,
             room(
                 deck,
                 RoomKind::Corridor,
-                "Balcony",
-                x,
-                balcony_y0,
-                x + balcony_w,
-                balcony_y1,
+                "Inside alley",
+                seg0,
+                alley_y0,
+                seg1,
+                alley_y1,
             ),
         );
-        x += step;
     }
-}
-
-/// Next x clear of a head, when `[x0, x1]` would share an edge with one.
-fn past_head(x0: f32, x1: f32) -> Option<f32> {
-    const CLEAR: f32 = 0.85;
-    let mut jump = None;
-    for head in [40.0 + CABIN_STEP, 40.0 + CABIN_STEP * 34.0] {
-        let head_end = head + CABIN_W;
-        if x1 > head - CLEAR && x0 < head_end + CLEAR {
-            let next = head_end + CLEAR;
-            jump = Some(jump.map_or(next, |current: f32| current.max(next)));
+    let cross_x0 = x0 - CABIN_W - CABIN_GAP;
+    let cross_x1 = x0 - CABIN_GAP;
+    if starboard {
+        let _ = try_add(
+            drafts,
+            room(
+                deck,
+                RoomKind::Corridor,
+                "Inside alley",
+                cross_x0,
+                STBD_HALL_Y1,
+                cross_x1,
+                alley_y0,
+            ),
+        );
+    } else {
+        let _ = try_add(
+            drafts,
+            room(
+                deck,
+                RoomKind::Corridor,
+                "Inside alley",
+                cross_x0,
+                alley_y1,
+                cross_x1,
+                PORT_HALL_Y0,
+            ),
+        );
+    }
+    each_cabin_x(x0, x1, |x| {
+        if in_core(x, x + CABIN_W) {
+            return;
         }
-    }
-    jump
+        // The forward atrium lobby sits on the spine side of this row.
+        if x < 274.0 && x + CABIN_W > FWD_X1 {
+            return;
+        }
+        let _ = try_add(
+            drafts,
+            room(
+                deck,
+                RoomKind::Berth,
+                "Interior cabin",
+                x,
+                room_y0,
+                x + CABIN_W,
+                room_y1,
+            ),
+        );
+    });
 }
 
-fn shares_atrium_edge(x0: f32, x1: f32) -> bool {
-    const CLEAR: f32 = 0.85;
-    (x0 - AFT_X1).abs() < CLEAR
-        || (x1 - AFT_X1).abs() < CLEAR
-        || (x0 - FWD_X0).abs() < CLEAR
-        || (x1 - FWD_X0).abs() < CLEAR
-}
-
-fn park_berths(drafts: &mut Vec<Draft>, deck: u8, x0: f32, x1: f32, y0: f32, y1: f32) {
-    let width = PARK_BERTH_M2 / PARK_DEPTH_M;
-    let step = width + 1.25;
+fn each_cabin_x(x0: f32, x1: f32, mut place: impl FnMut(f32)) {
     let mut x = x0;
-    while x + width <= x1 {
-        if !shares_atrium_edge(x, x + width) {
-            let _ = try_add(
-                drafts,
-                room(deck, RoomKind::Berth, "Park cabin", x, y0, x + width, y1),
-            );
+    while x + CABIN_W <= x1 + 0.01 {
+        if let Some(cut) = crossing_cut(x, x + CABIN_W) {
+            x = cut + CABIN_GAP;
+            continue;
         }
-        x += step;
+        place(x);
+        x += CABIN_W + CABIN_GAP;
     }
+}
+
+fn alley_segments(x0: f32, x1: f32) -> Vec<(f32, f32)> {
+    let mut cuts = vec![x0];
+    for core in [AFT_X0, AFT_X1, FWD_X0, FWD_X1] {
+        if core > x0 + 2.0 && core < x1 - 2.0 {
+            cuts.push(core);
+        }
+    }
+    cuts.push(x1);
+    cuts.windows(2).map(|pair| (pair[0], pair[1])).collect()
+}
+
+fn cabin_blocked(x0: f32, x1: f32) -> bool {
+    crossing_cut(x0, x1).is_some()
+}
+
+fn crossing_cut(x0: f32, x1: f32) -> Option<f32> {
+    TRANSVERSE_CUTS_M
+        .iter()
+        .copied()
+        .find(|cut| x0 < *cut && x1 > *cut)
+}
+
+fn overlaps_head(x0: f32, x1: f32) -> bool {
+    HEAD_X
+        .iter()
+        .any(|head| x1 > *head - CABIN_GAP && x0 < *head + HEAD_W + CABIN_GAP)
+}
+
+fn in_core(x0: f32, x1: f32) -> bool {
+    let hits = |a0: f32, a1: f32| x0 < a1 + 1.1 && x1 > a0 - 1.1;
+    hits(AFT_X0, AFT_X1) || hits(FWD_X0, FWD_X1)
 }
 
 fn room(deck: u8, kind: RoomKind, name: &'static str, x0: f32, y0: f32, x1: f32, y1: f32) -> Draft {
@@ -1383,7 +1671,7 @@ fn room(deck: u8, kind: RoomKind, name: &'static str, x0: f32, y0: f32, x1: f32,
 
 fn try_add(drafts: &mut Vec<Draft>, draft: Draft) -> bool {
     let draft = seat(draft);
-    if draft.x1 - draft.x0 < 2.0 || draft.y1 - draft.y0 < 2.0 {
+    if draft.x1 - draft.x0 < 1.4 || draft.y1 - draft.y0 < 1.4 {
         return false;
     }
     if !rect_on_deck(draft.deck as usize, draft.x0, draft.y0, draft.x1, draft.y1) {
@@ -1437,7 +1725,13 @@ fn seat(draft: Draft) -> Draft {
 
 fn waterline_y(y: f32) -> f32 {
     let shell = (SHIP_BEAM_M - WATERLINE_BEAM_M) * 0.5;
-    let src = [0.0, STBD_CABIN_Y0, STBD_CABIN_Y1, STBD_HALL_Y1, SPINE_Y0];
+    let src = [
+        0.0,
+        SERVICE_STBD_CABIN_Y0,
+        SERVICE_STBD_CABIN_Y1,
+        SERVICE_STBD_HALL_Y1,
+        SPINE_Y0,
+    ];
     let dst = [
         shell + 0.05,
         shell + 0.55,
@@ -1478,7 +1772,9 @@ fn doors_for(drafts: &[Draft]) -> Vec<Door> {
     for indices in &on_deck {
         for (a, left) in indices.iter().enumerate() {
             for right in indices.iter().skip(a + 1) {
-                if shares_edge(&drafts[*left], &drafts[*right]) {
+                if shares_edge(&drafts[*left], &drafts[*right])
+                    && rooms_may_door(&drafts[*left], &drafts[*right])
+                {
                     doors.push(Door {
                         id,
                         from_room: *left as u32,
@@ -1583,6 +1879,14 @@ fn split_on_cuts(draft: Draft) -> Vec<Draft> {
         .into_iter()
         .map(|(x0, x1)| Draft { x0, x1, ..draft })
         .collect()
+}
+
+fn rooms_may_door(a: &Draft, b: &Draft) -> bool {
+    let private = |kind| matches!(kind, RoomKind::Berth | RoomKind::Head);
+    if private(a.kind) && private(b.kind) {
+        return false;
+    }
+    !(a.name == "Balcony" && b.name == "Balcony")
 }
 
 fn shares_edge(a: &Draft, b: &Draft) -> bool {
@@ -1833,7 +2137,20 @@ mod tests {
             .iter()
             .filter(|room| !seen[room.id as usize])
             .take(8)
-            .map(|room| format!("{}#{} d{}", room.name, room.id, room.deck))
+            .map(|room| {
+                let xs: Vec<_> = room.polygon.iter().map(|p| p[0]).collect();
+                let ys: Vec<_> = room.polygon.iter().map(|p| p[1]).collect();
+                format!(
+                    "{}#{} d{} x {:.2}-{:.2} y {:.2}-{:.2}",
+                    room.name,
+                    room.id,
+                    room.deck,
+                    xs.iter().copied().fold(f32::MAX, f32::min),
+                    xs.iter().copied().fold(f32::MIN, f32::max),
+                    ys.iter().copied().fold(f32::MAX, f32::min),
+                    ys.iter().copied().fold(f32::MIN, f32::max)
+                )
+            })
             .collect();
         assert!(missed.is_empty(), "disconnected: {}", missed.join(", "));
     }

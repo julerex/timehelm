@@ -281,7 +281,7 @@ pub fn point_on_deck(deck: usize, point: Vec2) -> bool {
 
 /// True when the whole rectangle, corners included, lies on the deck.
 pub fn rect_on_deck(deck: usize, x0: f32, y0: f32, x1: f32, y1: f32) -> bool {
-    if x1 - x0 < 2.0 || y1 - y0 < 2.0 {
+    if x1 - x0 < 1.4 || y1 - y0 < 1.4 {
         return false;
     }
     let inset = 0.3;
