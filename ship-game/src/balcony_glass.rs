@@ -76,10 +76,10 @@ impl Plugin for GlassPlugin {
 #[derive(Resource, Clone)]
 pub struct SharedGlassMaterial(pub Handle<GlassMaterial>);
 
-pub fn glass_material() -> GlassMaterial {
+pub fn glass_material(daylight: f32) -> GlassMaterial {
     GlassMaterial {
-        horizon: linear_sky(0.0, 1.0),
-        zenith: linear_sky(1.0, 1.0),
+        horizon: linear_sky(0.0, daylight),
+        zenith: linear_sky(1.0, daylight),
         eye: Vec4::ZERO,
         clip: Vec4::new(glass_cut_z(8), 0.0, 0.0, 0.0),
     }

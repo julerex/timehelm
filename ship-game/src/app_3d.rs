@@ -495,7 +495,7 @@ fn setup(
     let sky = images.add(sky_cubemap_image_lit(sky_state.daylight));
     commands.insert_resource(SkyImage(sky.clone()));
     let sun_rotation = live_sun_rotation(wall_unix());
-    let sun = sun_uniform(sun_rotation);
+    let sun = sun_uniform(sun_rotation, sky_state.daylight);
     let shadows = shadow_field(sun.truncate());
     let shadow_grid = images.add(shadows.image);
     commands.insert_resource(ShadowSun(sun.truncate()));
@@ -742,7 +742,7 @@ fn spawn_ship_once(
         return;
     };
     let sea = sea_materials.add(SeaMaterial {
-        sun: sun_uniform(live_sun_rotation(sky.unix)),
+        sun: sun_uniform(live_sun_rotation(sky.unix), sky.daylight),
         eye: Vec4::new(0.0, 0.0, 0.0, SUN_SPECULAR_GAIN),
         time: Vec4::ZERO,
         fog: sky_fog_lit(sky.daylight),
@@ -874,7 +874,12 @@ fn spawn_ship_once(
     }
     commands.insert_resource(CabinLamps(lamp_uniform(&snapshot.rooms)));
     spawn_sea(&mut commands, &mut meshes, &sea, &clip.0);
-    spawn_balconies(&mut commands, &mut meshes, &mut glass_materials);
+    spawn_balconies(
+        &mut commands,
+        &mut meshes,
+        &mut glass_materials,
+        sky.daylight,
+    );
     spawned.0 = true;
 }
 
@@ -956,6 +961,7 @@ fn spawn_balconies(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     glass_materials: &mut Assets<GlassMaterial>,
+    daylight: f32,
 ) {
     let mut decks = Vec::new();
     for deck in 5u8..=14 {
@@ -967,7 +973,7 @@ fn spawn_balconies(
     let Some(mesh) = balcony_glass_mesh(&decks) else {
         return;
     };
-    let handle = glass_materials.add(glass_material());
+    let handle = glass_materials.add(glass_material(daylight));
     commands.insert_resource(SharedGlassMaterial(handle.clone()));
     commands.spawn((
         Mesh3d(meshes.add(mesh)),
@@ -1465,7 +1471,7 @@ fn sync_clip(
     let mut clip_data = material.clip_data;
     clip_data.x = cut;
     let sun = if let Ok(light) = lights.single() {
-        sun_uniform(light.rotation)
+        sun_uniform(light.rotation, florida_daylight(florida_unix(&live)))
     } else {
         material.sun
     };
@@ -1516,7 +1522,15 @@ fn sun_light_rotation() -> Quat {
 }
 
 fn live_sun_rotation(unix: i64) -> Quat {
-    let elevation = florida_sun_elevation_deg(unix).to_radians();
+    let elevation_deg = florida_sun_elevation_deg(unix);
+    // Below the horizon the directional light would shine up through the hull.
+    // Keep a dim sky light from above instead.
+    let elevation = if elevation_deg > 0.0 {
+        elevation_deg
+    } else {
+        40.0
+    }
+    .to_radians();
     let azimuth = florida_sun_azimuth_deg(unix).to_radians();
     let to_sun = Vec3::new(
         elevation.cos() * azimuth.sin(),
@@ -1579,6 +1593,7 @@ fn sync_florida_cycle(
     if let Some(sea) = sea {
         if let Some(material) = sea_materials.get_mut(&sea.0) {
             material.fog = sky_fog_lit(next.daylight);
+            material.sun.w = SUN_DIFFUSE_GAIN * next.daylight;
         }
     }
 }
@@ -1588,9 +1603,14 @@ fn to_sun_direction(rotation: Quat) -> Vec3 {
     Transform::from_rotation(rotation).back().as_vec3()
 }
 
-fn sun_uniform(rotation: Quat) -> Vec4 {
+fn sun_uniform(rotation: Quat, daylight: f32) -> Vec4 {
     let to_sun = to_sun_direction(rotation);
-    Vec4::new(to_sun.x, to_sun.y, to_sun.z, SUN_DIFFUSE_GAIN)
+    Vec4::new(
+        to_sun.x,
+        to_sun.y,
+        to_sun.z,
+        SUN_DIFFUSE_GAIN * daylight.clamp(0.0, 1.0),
+    )
 }
 
 fn eye_uniform(position: Vec3) -> Vec4 {
@@ -2911,9 +2931,31 @@ mod tests {
             to_sun.xy().length() > 0.65,
             "port and starboard bulkheads should shade differently, got {to_sun:?}"
         );
-        let packed = sun_uniform(rotation);
+        let packed = sun_uniform(rotation, 1.0);
         assert_eq!(packed.truncate(), to_sun);
         assert!((packed.w - super::SUN_DIFFUSE_GAIN).abs() < 1e-6);
+        let night = sun_uniform(rotation, 0.0);
+        assert!(night.w.abs() < 1e-6);
+    }
+
+    #[test]
+    fn florida_night_lights_the_ship_from_above() {
+        let night = sim::unix_at_florida_minute(2026, 12, 26, 23 * 60).expect("23:00");
+        assert!(sim::florida_sun_elevation_deg(night) < 0.0);
+        let to_sun = to_sun_direction(live_sun_rotation(night));
+        assert!(
+            to_sun.z > 0.45,
+            "night light should come from the sky, got {to_sun:?}"
+        );
+        assert!(florida_daylight(night).abs() < 1e-6);
+    }
+
+    #[test]
+    fn balcony_glass_starts_on_the_current_florida_sky() {
+        let night = crate::balcony_glass::glass_material(0.0);
+        let noon = crate::balcony_glass::glass_material(1.0);
+        assert_ne!(night.horizon, noon.horizon);
+        assert_ne!(night.zenith, noon.zenith);
     }
 
     #[test]

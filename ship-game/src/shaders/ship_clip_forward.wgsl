@@ -85,12 +85,14 @@ fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) ->
     let n = safe_normalize(world_normal);
     let to_sun = safe_normalize(material.sun.xyz);
     let ndotl = clamp(dot(n, to_sun), 0.0, 1.0);
+    // `sun.w` is the noon diffuse gain times Florida daylight, so night drops both terms.
+    let day = clamp(material.sun.w / 1.15, 0.0, 1.0);
     // Sky fill from above, a little sea bounce from below.
     let sky = mix(
         vec3<f32>(0.12, 0.11, 0.10),
         vec3<f32>(0.38, 0.44, 0.52),
         clamp(n.z * 0.5 + 0.5, 0.0, 1.0),
-    );
+    ) * day;
     let sun_rgb = vec3<f32>(1.0, 0.96, 0.88) * material.sun.w;
     var color = albedo * (sky + sun_rgb * ndotl);
 

@@ -3,7 +3,10 @@
 //! Loads that scale with people use the living crew on this world. The published
 //! desalination batch stays 450 L. The ship plant multiplies that batch, and the
 //! matching transfer and treatment rates, so daytime production covers hotel
-//! water while the night watch is asleep.
+//! water while the night watch is asleep. Renewable food uses the same idea:
+//! bakery, galley, hydroponics, and fishing keep their published recipes and
+//! rates, and the ship multiplies the output so 10,000 people can eat after the
+//! opening stores are gone.
 
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +58,30 @@ pub fn water_plant_scale() -> f64 {
 /// Litres one living person uses in a day, hotel water plus the drinking allowance.
 pub fn water_l_per_person_day() -> f64 {
     HOTEL_WATER_L_PER_PERSON_DAY + DRINK_L_PER_PERSON_DAY
+}
+
+/// Edible kilograms one person needs in a day. Food-days divide by this.
+pub const FOOD_KG_PER_PERSON_DAY: f64 = 0.6;
+/// Published hydroponic harvest, kilograms of vegetables per square metre.
+pub const HYDRO_YIELD_KG_PER_M2: f64 = 0.12;
+/// Published hydroponic cycle, staffed days.
+pub const HYDRO_CYCLE_DAYS: f64 = 28.0;
+/// Published catch, kilograms per fisher who is present for a full day.
+pub const FISH_KG_PER_FISHER_DAY: f64 = 8.0;
+/// A fisher's watch is 8 hours.
+const FISH_WATCH_FRACTION: f64 = 8.0 / 24.0;
+/// Extra daytime food so walks to the galley do not empty the store.
+const FOOD_PLANT_MARGIN: f64 = 1.25;
+
+/// Scale renewable food so a 16-hour Florida day feeds everyone aboard.
+/// `hydro_m2` is the planted area and `fishers` is the fishing roster.
+pub fn food_plant_scale(hydro_m2: f64, fishers: usize) -> f64 {
+    let daily = POPULATION as f64 * FOOD_KG_PER_PERSON_DAY;
+    let day_fraction = DAY_MINUTES / (24.0 * 60.0);
+    let hydro = hydro_m2 * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS * day_fraction;
+    let fish = fishers as f64 * FISH_KG_PER_FISHER_DAY * FISH_WATCH_FRACTION;
+    let baseline = (hydro + fish).max(1e-6);
+    (daily / baseline * FOOD_PLANT_MARGIN).max(1.0)
 }
 
 pub const ENGINE_REPAIR_MINUTES: u32 = 30;

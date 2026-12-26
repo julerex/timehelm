@@ -20,10 +20,11 @@ use crate::layout::build_ship;
 use crate::proto::format_unix_utc;
 use crate::recipes::{is_sink, is_source, recipe, RecipeId};
 use crate::support::{
-    irrigation_l, kwh_for_step, living_hotel_water_l, water_plant_scale, SupportPlant,
-    EMERGENCY_KW, ENGINE_REPAIR_MINUTES, HOTEL_BASE_KW, HOTEL_KW_PER_PERSON, HVAC_BASE_KW,
-    HVAC_KW_PER_PERSON, LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW, SEWAGE_FRACTION,
-    WASTE_PLANT_KW, WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW, WATER_TRANSFER_L_PER_MIN,
+    food_plant_scale, irrigation_l, kwh_for_step, living_hotel_water_l, water_plant_scale,
+    SupportPlant, EMERGENCY_KW, ENGINE_REPAIR_MINUTES, FISH_KG_PER_FISHER_DAY, HOTEL_BASE_KW,
+    HOTEL_KW_PER_PERSON, HVAC_BASE_KW, HVAC_KW_PER_PERSON, HYDRO_CYCLE_DAYS, HYDRO_YIELD_KG_PER_M2,
+    LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW, SEWAGE_FRACTION, WASTE_PLANT_KW,
+    WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW, WATER_TRANSFER_L_PER_MIN,
 };
 
 pub const STEP_SECONDS: i64 = 60;
@@ -34,10 +35,7 @@ pub const SOLAR_KW: f64 = 90.0;
 const CLINIC_BASE_KWH: f64 = 0.03;
 /// About 48 W/m² of grow lighting, expressed per minute.
 const HYDRO_KWH_PER_M2: f64 = 0.0008;
-const HYDRO_CYCLE_DAYS: f64 = 28.0;
-const HYDRO_YIELD_KG_PER_M2: f64 = 0.12;
 const HYDRO_NUTRIENT_PER_M2: f64 = 0.01;
-const FISH_KG_PER_FISHER_DAY: f64 = 8.0;
 const MEAL_PORTION_KG: f64 = 0.45;
 const HUNGER_RELIEF: f64 = 0.4;
 const BREAD_BITE_KG: f64 = 0.25;
@@ -342,13 +340,13 @@ impl World {
         self.nearest_room_from(&distances, kind)
     }
 
-    fn nearest_room_from(&self, distances: &[Option<u32>], kind: RoomKind) -> Option<u32> {
+    fn nearest_room_from(&self, distances: &[u16], kind: RoomKind) -> Option<u32> {
         let mut best: Option<(u32, u32)> = None;
         for room in &self.rooms {
             if room.kind != kind {
                 continue;
             }
-            let Some(distance) = distances.get(room.id as usize).copied().flatten() else {
+            let Some(distance) = hop_of(distances, room.id) else {
                 continue;
             };
             let closer = best.is_none_or(|(best_distance, best_id)| {
@@ -386,7 +384,11 @@ impl World {
         self.deposit(RoomKind::Sewing, Good::ClothKg, 100.0);
         self.deposit(RoomKind::Sewing, Good::GarmentKg, 400.0);
         self.deposit(RoomKind::Clinic, Good::MedicalKg, 25.0 * scale);
-        self.deposit(RoomKind::Hydroponics, Good::NutrientKg, 400.0);
+        self.deposit(
+            RoomKind::Hydroponics,
+            Good::NutrientKg,
+            400.0 * self.food_plant_scale(),
+        );
         self.deposit(RoomKind::WasteTreatment, Good::CompostKg, 150.0);
         self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
     }
@@ -753,13 +755,14 @@ impl World {
             let station_id = self.stations[index].id;
             let running = self.jobs.iter().any(|job| job.station_id == station_id);
             let rate = self.work_rate(station_id, recipe_id, minute);
-            if !running && (rate <= 0.0 || !self.can_afford(spec.inputs)) {
+            if !running
+                && (rate <= 0.0
+                    || !self.can_afford(&self.scaled_recipe_pairs(recipe_id, spec.inputs)))
+            {
                 continue;
             }
             let mut per_step = spec.energy_kwh * (STEP_SECONDS as f64) / spec.duration_seconds;
-            if recipe_id == RecipeId::Desalinate {
-                per_step *= water_plant_scale();
-            }
+            per_step *= self.recipe_scale(recipe_id);
             demands.push((spec.power, per_step));
             tags.push(DemandTag::Station(index));
         }
@@ -955,7 +958,7 @@ impl World {
             }
             return;
         }
-        let inputs = scaled_recipe_pairs(recipe_id, spec.inputs);
+        let inputs = self.scaled_recipe_pairs(recipe_id, spec.inputs);
         if gain <= 0.0 || !self.can_afford(&inputs) {
             return;
         }
@@ -1055,9 +1058,47 @@ impl World {
         } else {
             room_id
         };
-        for (good, qty) in scaled_recipe_pairs(recipe_id, recipe(recipe_id).outputs) {
+        for (good, qty) in self.scaled_recipe_pairs(recipe_id, recipe(recipe_id).outputs) {
             self.add_stock(deposit, good, qty);
         }
+    }
+
+    fn hydro_area_m2(&self) -> f64 {
+        self.crops.iter().map(|crop| crop.area_m2).sum()
+    }
+
+    fn fisher_count(&self) -> usize {
+        self.crew
+            .iter()
+            .filter(|crew| crew.department == Department::Fishing)
+            .count()
+    }
+
+    fn food_plant_scale(&self) -> f64 {
+        food_plant_scale(self.hydro_area_m2(), self.fisher_count())
+    }
+
+    fn recipe_scale(&self, recipe_id: RecipeId) -> f64 {
+        match recipe_id {
+            RecipeId::Desalinate => water_plant_scale(),
+            RecipeId::BakeBread | RecipeId::CookMeal => self.food_plant_scale(),
+            RecipeId::SpinCloth
+            | RecipeId::SewGarment
+            | RecipeId::SawPlanks
+            | RecipeId::RepairTools
+            | RecipeId::RecycleMetal
+            | RecipeId::ForgeFitting
+            | RecipeId::CompostNutrients
+            | RecipeId::WashClothes => 1.0,
+        }
+    }
+
+    fn scaled_recipe_pairs(&self, recipe_id: RecipeId, pairs: &[(Good, f64)]) -> Vec<(Good, f64)> {
+        let scale = self.recipe_scale(recipe_id);
+        pairs
+            .iter()
+            .map(|(good, qty)| (*good, qty * scale))
+            .collect()
     }
 
     fn tick_hydro(&mut self, minute: u32, fraction: f64) {
@@ -1079,17 +1120,15 @@ impl World {
                 continue;
             }
             let area = self.crops[index].area_m2;
-            let nutrients = area * HYDRO_NUTRIENT_PER_M2;
+            let scale = self.food_plant_scale();
+            let nutrients = area * HYDRO_NUTRIENT_PER_M2 * scale;
             if !self.take_good(Good::NutrientKg, nutrients) {
                 self.crops[index].progress_days = HYDRO_CYCLE_DAYS;
                 continue;
             }
-            self.add_stock(room_id, Good::VegetablesKg, area * HYDRO_YIELD_KG_PER_M2);
-            self.add_stock(
-                room_id,
-                Good::CompostKg,
-                area * HYDRO_YIELD_KG_PER_M2 * 0.25,
-            );
+            let vegetables = area * HYDRO_YIELD_KG_PER_M2 * scale;
+            self.add_stock(room_id, Good::VegetablesKg, vegetables);
+            self.add_stock(room_id, Good::CompostKg, vegetables * 0.25);
             self.crops[index].progress_days = 0.0;
         }
     }
@@ -1118,7 +1157,7 @@ impl World {
         if present <= 0.0 {
             return;
         }
-        let kg = present * FISH_KG_PER_FISHER_DAY / 1440.0;
+        let kg = present * FISH_KG_PER_FISHER_DAY * self.food_plant_scale() / 1440.0;
         if let Some(room_id) = self.first_room(RoomKind::ColdStore) {
             self.add_stock(room_id, Good::FishKg, kg);
         }
@@ -1491,13 +1530,13 @@ impl World {
     }
 
     /// Nearest mess, restaurant, or galley that holds a meal. A tie keeps the lower room id.
-    fn nearest_dining_from(&self, distances: &[Option<u32>]) -> Option<u32> {
+    fn nearest_dining_from(&self, distances: &[u16]) -> Option<u32> {
         let mut best: Option<(u32, u32)> = None;
         for room_id in self.dining_rooms() {
             if self.room_qty(room_id, Good::MealKg) + 1e-9 < MEAL_PORTION_KG {
                 continue;
             }
-            let Some(distance) = distances.get(room_id as usize).copied().flatten() else {
+            let Some(distance) = hop_of(distances, room_id) else {
                 continue;
             };
             let closer = best.is_none_or(|(best_distance, best_id)| {
@@ -1712,18 +1751,6 @@ pub fn on_shift(offset_min: u32, minute_of_day: u32) -> bool {
 /// On duty only with a station, outside Florida night, and inside the 8-hour watch.
 fn working_now(station_id: Option<u32>, offset_min: u32, minute_of_day: u32) -> bool {
     station_id.is_some() && !is_night_minute(minute_of_day) && on_shift(offset_min, minute_of_day)
-}
-
-fn scaled_recipe_pairs(recipe_id: RecipeId, pairs: &[(Good, f64)]) -> Vec<(Good, f64)> {
-    let scale = if recipe_id == RecipeId::Desalinate {
-        water_plant_scale()
-    } else {
-        1.0
-    };
-    pairs
-        .iter()
-        .map(|(good, qty)| (*good, qty * scale))
-        .collect()
 }
 
 fn point_key(point: (f32, f32)) -> (i32, i32) {
@@ -1951,7 +1978,10 @@ thread_local! {
             rooms: 0,
             doors: 0,
             adj: Vec::new(),
-            hops: HopCache { slots: Vec::new() },
+            hops: HopCache {
+                slots: Vec::new(),
+                order: VecDeque::new(),
+            },
         })
     };
 }
@@ -1969,27 +1999,56 @@ fn with_path_cache<R>(
     })
 }
 
+/// Keep fewer distance vectors than rooms. Night movement asks for thousands of
+/// cabin destinations, and a full vector for every room would grow with rooms squared.
+const HOP_CACHE_LIMIT: usize = 3072;
+
 struct HopCache {
-    slots: Vec<Option<Vec<Option<u32>>>>,
+    slots: Vec<Option<Vec<u16>>>,
+    order: VecDeque<u32>,
 }
 
 impl HopCache {
     fn new(rooms: usize) -> Self {
         Self {
             slots: vec![None; rooms],
+            order: VecDeque::new(),
         }
     }
 
-    fn distances(&mut self, adj: &[Vec<u32>], from: u32) -> &[Option<u32>] {
+    #[cfg(test)]
+    fn cached(&self) -> usize {
+        self.order.len()
+    }
+
+    fn distances(&mut self, adj: &[Vec<u32>], from: u32) -> &[u16] {
         let index = from as usize;
         if index >= self.slots.len() {
             self.slots.resize(index + 1, None);
         }
         if self.slots[index].is_none() {
+            while self.order.len() >= HOP_CACHE_LIMIT {
+                if let Some(old) = self.order.pop_front() {
+                    if let Some(slot) = self.slots.get_mut(old as usize) {
+                        *slot = None;
+                    }
+                } else {
+                    break;
+                }
+            }
             self.slots[index] = Some(hop_distances(adj, from));
+            self.order.push_back(from);
         }
         self.slots[index].as_deref().unwrap_or(&[])
     }
+}
+
+fn hop_of(distances: &[u16], room_id: u32) -> Option<u32> {
+    distances
+        .get(room_id as usize)
+        .copied()
+        .filter(|distance| *distance != u16::MAX)
+        .map(u32::from)
 }
 
 /// Full pace at health 1 and fatigue 0.
@@ -2172,14 +2231,14 @@ fn next_hop_cached(adj: &[Vec<u32>], from: u32, to: u32, hops: &mut HopCache) ->
         return None;
     }
     let distances = hops.distances(adj, to);
-    let here = distances.get(from as usize).copied().flatten()?;
+    let here = hop_of(distances, from)?;
     if here == 0 {
         return None;
     }
     adj.get(from as usize)?
         .iter()
         .copied()
-        .find(|&neighbor| distances.get(neighbor as usize).copied().flatten() == Some(here - 1))
+        .find(|&neighbor| hop_of(distances, neighbor) == Some(here - 1))
 }
 
 #[cfg(test)]
@@ -2221,24 +2280,25 @@ fn next_hop(adj: &[Vec<u32>], from: u32, to: u32) -> Option<u32> {
     }
 }
 
-fn hop_distances(adj: &[Vec<u32>], from: u32) -> Vec<Option<u32>> {
-    let mut distances = vec![None; adj.len()];
+fn hop_distances(adj: &[Vec<u32>], from: u32) -> Vec<u16> {
+    let mut distances = vec![u16::MAX; adj.len()];
     let start = from as usize;
     if start >= adj.len() {
         return distances;
     }
     let mut queue = VecDeque::new();
-    distances[start] = Some(0);
+    distances[start] = 0;
     queue.push_back(from);
     while let Some(node) = queue.pop_front() {
-        let Some(distance) = distances[node as usize] else {
+        let distance = distances[node as usize];
+        if distance == u16::MAX {
             continue;
-        };
+        }
         for &neighbor in &adj[node as usize] {
-            if distances[neighbor as usize].is_some() {
+            if distances[neighbor as usize] != u16::MAX {
                 continue;
             }
-            distances[neighbor as usize] = Some(distance.saturating_add(1));
+            distances[neighbor as usize] = distance.saturating_add(1);
             queue.push_back(neighbor);
         }
     }
@@ -3386,6 +3446,65 @@ mod tests {
             "water days {} still uses the drink-only rate",
             totals.water_days
         );
+    }
+
+    #[test]
+    fn renewable_food_feeds_ten_thousand_after_the_opening_stores() {
+        let world = World::generate(49, 1_700_000_000).expect("layout");
+        let scale = world.food_plant_scale();
+        let day_fraction = 16.0 / 24.0;
+        let hydro = world.hydro_area_m2() * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS * day_fraction;
+        let fish = world.fisher_count() as f64 * FISH_KG_PER_FISHER_DAY * (8.0 / 24.0);
+        let daily_need = POPULATION as f64 * crate::support::FOOD_KG_PER_PERSON_DAY;
+        assert!(
+            (hydro + fish) * scale > daily_need,
+            "scaled renewable food {} kg cannot cover {daily_need} kg",
+            (hydro + fish) * scale
+        );
+        let meal = recipe(RecipeId::CookMeal)
+            .outputs
+            .iter()
+            .find(|(good, _)| *good == Good::MealKg)
+            .map(|(_, qty)| *qty)
+            .expect("meal output");
+        let scaled_meal = world
+            .scaled_recipe_pairs(RecipeId::CookMeal, recipe(RecipeId::CookMeal).outputs)
+            .into_iter()
+            .find(|(good, _)| *good == Good::MealKg)
+            .map(|(_, qty)| qty)
+            .expect("scaled meal");
+        assert!((scaled_meal - meal * scale).abs() < 1e-9);
+        let bread = world
+            .scaled_recipe_pairs(RecipeId::BakeBread, recipe(RecipeId::BakeBread).outputs)
+            .into_iter()
+            .find(|(good, _)| *good == Good::BreadKg)
+            .map(|(_, qty)| qty)
+            .expect("scaled bread");
+        assert!(bread > 1.40);
+        let base = World::generate(50, 1_700_000_000).expect("layout");
+        let caught = fish_caught(&base, 0.0, 1.0);
+        let unscaled = FISH_KG_PER_FISHER_DAY / 1440.0;
+        let fish_scale = base.food_plant_scale();
+        assert!(
+            (caught - unscaled * fish_scale).abs() < 1e-6,
+            "fisher landed {caught} kg, expected {}",
+            unscaled * fish_scale
+        );
+    }
+
+    #[test]
+    fn hop_cache_does_not_keep_a_vector_for_every_room() {
+        let world = World::generate(51, 1_700_000_000).expect("layout");
+        assert!(world.rooms.len() > HOP_CACHE_LIMIT);
+        let adj = adjacency(&world.doors, world.rooms.len());
+        let mut hops = HopCache::new(world.rooms.len());
+        for room_id in 0..world.rooms.len() as u32 {
+            let distances = hops.distances(&adj, room_id);
+            assert_eq!(distances.len(), world.rooms.len());
+            assert!(hops.cached() <= HOP_CACHE_LIMIT);
+        }
+        assert_eq!(hops.cached(), HOP_CACHE_LIMIT);
+        assert!(hops.cached() < world.rooms.len());
     }
 
     #[test]

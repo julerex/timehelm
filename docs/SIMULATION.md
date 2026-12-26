@@ -86,6 +86,8 @@ Recipes are fixed data in `sim::recipes`. A job consumes its inputs when it star
 
 Skill matches the recipe as follows. `BakeBread` matches Baking. `CookMeal` matches Cooking. `Desalinate`, `RecycleMetal`, and `CompostNutrients` match Engineering. `SpinCloth` and `SewGarment` match Sewing. `SawPlanks` and `RepairTools` match Carpentry. `ForgeFitting` matches Metalwork. `WashClothes` matches General.
 
+The published bakery and galley batches stay 1.40 kg of bread and 0.55 kg of meal. Those two recipes multiply inputs, outputs, and energy by the food-plant scale, the same way desalination keeps its published batch and multiplies the plant.
+
 One batch:
 
 | Recipe | Station | Time | Energy | Balance |
@@ -104,13 +106,13 @@ One batch:
 
 Output is added to the station room. Cook meal output, the meal and the compost, is added to the first mess.
 
-Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. A crop that cannot get its full irrigation leaves the remaining water and does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance.
+Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. A crop that cannot get its full irrigation leaves the remaining water and does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance. The published harvest stays 0.12 kg per m². The ship multiplies that harvest, the matching nutrient use, and the compost by the food-plant scale so daytime crops help feed 10,000 people.
 
-Fishing adds 8 kg per living on-shift fisher per day into the cold store, and only while that person is in the fishing room. Fatigue of 1 halves that fisher's share. A dead fisher adds nothing. That catch is a renewable inflow.
+Fishing adds 8 kg per living on-shift fisher per day into the cold store, and only while that person is in the fishing room. Fatigue of 1 halves that fisher's share. A dead fisher adds nothing. That catch is a renewable inflow. The published catch stays 8 kg. The ship multiplies it by the same food-plant scale.
 
 Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put while the hotel refrigeration load is fully served. If that load is short, cold stores spoil at the same 2 percent.
 
-The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 253, the 250 L hotel draw plus the 3 L drinking allowance.
+The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. The food-plant scale is set so 16 daytime hours of hydroponics and fishing replace people × 0.6 kg, with a quarter extra. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 253, the 250 L hotel draw plus the 3 L drinking allowance.
 
 ## Power, water, and waste
 
