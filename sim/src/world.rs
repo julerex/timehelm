@@ -1180,7 +1180,8 @@ impl World {
                 continue;
             }
             let vegetables = area * HYDRO_YIELD_KG_PER_M2 * scale;
-            self.add_stock(room_id, Good::VegetablesKg, vegetables);
+            let store = self.first_room(RoomKind::ColdStore).unwrap_or(room_id);
+            self.add_stock(store, Good::VegetablesKg, vegetables);
             self.add_stock(room_id, Good::CompostKg, vegetables * 0.25);
             self.crops[index].progress_days = 0.0;
         }
@@ -3663,6 +3664,66 @@ mod tests {
             world.total(Good::NutrientKg)
         );
         assert!(world.total(Good::CompostKg) < 1e-6);
+    }
+
+    #[test]
+    fn hydro_harvest_reaches_the_cold_store_and_can_be_eaten() {
+        let start = crate::unix_at_florida_minute(2026, 12, 26, 10 * 60).expect("10:00");
+        let mut world = World::generate(53, start).expect("layout");
+        let crop = world.crops[0].clone();
+        let farmer = world
+            .crew
+            .iter()
+            .position(|crew| {
+                crew.department == Department::Hydroponics
+                    && crew.station_id.is_some_and(|station_id| {
+                        world.stations[station_id as usize].room_id == crop.room_id
+                    })
+            })
+            .expect("hydro farmer");
+        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
+        world.crew[farmer].watch_offset_min = on_watch(minute);
+        world.crew[farmer].health = 1.0;
+        world.crew[farmer].fatigue = 0.0;
+        place(&mut world, farmer, crop.room_id);
+        world.crops[0].progress_days = HYDRO_CYCLE_DAYS;
+        let cold = world.first_room(RoomKind::ColdStore).expect("cold store");
+        let hydro_before = qty_in(&world, crop.room_id, Good::VegetablesKg);
+        let cold_before = qty_in(&world, cold, Good::VegetablesKg);
+        let expected = crop.area_m2 * HYDRO_YIELD_KG_PER_M2 * world.food_plant_scale();
+        world.tick_hydro(minute, 1.0);
+        assert!(
+            (qty_in(&world, crop.room_id, Good::VegetablesKg) - hydro_before).abs() < 1e-9,
+            "harvest stayed in the hydroponics room"
+        );
+        assert!(
+            (qty_in(&world, cold, Good::VegetablesKg) - (cold_before + expected)).abs() < 1e-6,
+            "cold store vegetables {} expected {}",
+            qty_in(&world, cold, Good::VegetablesKg),
+            cold_before + expected
+        );
+
+        let mess = world.first_room(RoomKind::Mess).expect("mess");
+        world.stocks.retain(|stock| {
+            stock.good != Good::MealKg
+                && stock.good != Good::BreadKg
+                && stock.good != Good::FishKg
+                && (stock.good != Good::VegetablesKg || stock.room_id == cold)
+        });
+        for crew in &mut world.crew {
+            crew.hunger = 0.2;
+            crew.thirst = 0.2;
+            crew.health = 1.0;
+        }
+        world.crew[0].hunger = 0.95;
+        only_one_in(&mut world, 0, mess);
+        let vegetables_before = qty_in(&world, cold, Good::VegetablesKg);
+        world.step();
+        assert!(world.crew[0].hunger < 0.95);
+        assert!(
+            (qty_in(&world, cold, Good::VegetablesKg) - (vegetables_before - STORED_BITE_KG)).abs()
+                < 1e-9
+        );
     }
 
     #[test]
