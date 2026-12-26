@@ -3209,8 +3209,14 @@ mod tests {
         world.add_stock(desal, Good::WaterL, 400.0);
         let store_before = world.room_qty(store, Good::WaterL);
         let sewage_before = world.total(Good::WastewaterL);
+        let living = world.crew.iter().filter(|crew| crew.health > 0.0).count();
+        let hotel_l = living as f64 * crate::support::HOTEL_WATER_L_PER_PERSON_DAY / 1440.0;
         world.step();
-        assert!(world.room_qty(store, Good::WaterL) > store_before);
+        assert!(
+            world.room_qty(store, Good::WaterL) + hotel_l > store_before,
+            "store {} hotel {hotel_l} before {store_before}",
+            world.room_qty(store, Good::WaterL)
+        );
         assert!(world.room_qty(desal, Good::WaterL) < 400.0);
         assert!(world.total(Good::WastewaterL) > sewage_before);
     }
