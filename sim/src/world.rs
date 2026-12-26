@@ -20,11 +20,11 @@ use crate::layout::build_ship;
 use crate::proto::format_unix_utc;
 use crate::recipes::{is_sink, is_source, recipe, RecipeId};
 use crate::support::{
-    food_plant_scale, irrigation_l, kwh_for_step, living_hotel_water_l, water_plant_scale,
-    SupportPlant, EMERGENCY_KW, ENGINE_REPAIR_MINUTES, FISH_KG_PER_FISHER_DAY, HOTEL_BASE_KW,
-    HOTEL_KW_PER_PERSON, HVAC_BASE_KW, HVAC_KW_PER_PERSON, HYDRO_CYCLE_DAYS, HYDRO_YIELD_KG_PER_M2,
-    LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW, SEWAGE_FRACTION, WASTE_PLANT_KW,
-    WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW, WATER_TRANSFER_L_PER_MIN,
+    food_plant_scale, irrigation_l, kwh_for_step, living_hotel_water_l, watch_duty_minutes,
+    water_plant_scale, SupportPlant, EMERGENCY_KW, ENGINE_REPAIR_MINUTES, FISH_KG_PER_FISHER_DAY,
+    HOTEL_BASE_KW, HOTEL_KW_PER_PERSON, HVAC_BASE_KW, HVAC_KW_PER_PERSON, HYDRO_CYCLE_DAYS,
+    HYDRO_YIELD_KG_PER_M2, LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW, SEWAGE_FRACTION,
+    WASTE_PLANT_KW, WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW, WATER_TRANSFER_L_PER_MIN,
 };
 
 pub const STEP_SECONDS: i64 = 60;
@@ -389,7 +389,11 @@ impl World {
             Good::NutrientKg,
             400.0 * self.food_plant_scale(),
         );
-        self.deposit(RoomKind::WasteTreatment, Good::CompostKg, 150.0);
+        self.deposit(
+            RoomKind::WasteTreatment,
+            Good::CompostKg,
+            150.0 * self.food_plant_scale(),
+        );
         self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
     }
 
@@ -1063,32 +1067,81 @@ impl World {
         }
     }
 
-    fn hydro_area_m2(&self) -> f64 {
-        self.crops.iter().map(|crop| crop.area_m2).sum()
-    }
-
-    fn fisher_count(&self) -> usize {
-        self.crew
-            .iter()
-            .filter(|crew| crew.department == Department::Fishing)
-            .count()
-    }
-
     fn food_plant_scale(&self) -> f64 {
-        food_plant_scale(self.hydro_area_m2(), self.fisher_count())
+        food_plant_scale(self.unscaled_renewable_kg_per_day())
+    }
+
+    /// Published hydroponic and fishing yield, counting only watches outside Florida night.
+    fn unscaled_renewable_kg_per_day(&self) -> f64 {
+        let hydro: f64 = self
+            .crops
+            .iter()
+            .map(|crop| {
+                let staffed = f64::from(self.room_duty_minutes(crop.room_id));
+                crop.area_m2 * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS * (staffed / 1440.0)
+            })
+            .sum();
+        let fish: f64 = self
+            .crew
+            .iter()
+            .filter(|crew| crew.department == Department::Fishing && crew.station_id.is_some())
+            .map(|crew| {
+                FISH_KG_PER_FISHER_DAY
+                    * f64::from(watch_duty_minutes(self.planned_watch_offset(crew)))
+                    / 1440.0
+            })
+            .sum();
+        hydro + fish
+    }
+
+    /// Muster watch for a named crew hand. Passengers have no station.
+    fn planned_watch_offset(&self, crew: &CrewMember) -> u32 {
+        let index = self
+            .crew
+            .iter()
+            .filter(|other| {
+                other.department == crew.department
+                    && other.id < crew.id
+                    && (other.id as usize) < CREW_COUNT
+            })
+            .count() as u32;
+        (index % 3) * 480
+    }
+
+    fn room_duty_minutes(&self, room_id: u32) -> u32 {
+        let offsets: Vec<u32> = self
+            .crew
+            .iter()
+            .filter(|crew| {
+                crew.station_id.is_some_and(|station_id| {
+                    self.stations
+                        .get(station_id as usize)
+                        .is_some_and(|station| station.room_id == room_id)
+                })
+            })
+            .map(|crew| self.planned_watch_offset(crew))
+            .collect();
+        (0..1440)
+            .filter(|&minute| {
+                offsets
+                    .iter()
+                    .any(|&offset| working_now(Some(0), offset, minute))
+            })
+            .count() as u32
     }
 
     fn recipe_scale(&self, recipe_id: RecipeId) -> f64 {
         match recipe_id {
             RecipeId::Desalinate => water_plant_scale(),
-            RecipeId::BakeBread | RecipeId::CookMeal => self.food_plant_scale(),
+            RecipeId::BakeBread | RecipeId::CookMeal | RecipeId::CompostNutrients => {
+                self.food_plant_scale()
+            }
             RecipeId::SpinCloth
             | RecipeId::SewGarment
             | RecipeId::SawPlanks
             | RecipeId::RepairTools
             | RecipeId::RecycleMetal
             | RecipeId::ForgeFitting
-            | RecipeId::CompostNutrients
             | RecipeId::WashClothes => 1.0,
         }
     }
@@ -3309,6 +3362,20 @@ mod tests {
     }
 
     #[test]
+    fn catch_up_matches_live_steps() {
+        let start = 1_700_000_000;
+        let steps = 60;
+        let mut stepped = World::generate(4, start).expect("layout");
+        let mut jumped = stepped.clone();
+        for _ in 0..steps {
+            stepped.step();
+        }
+        jumped.catch_up_to(start + steps * STEP_SECONDS);
+        assert_eq!(stepped.last_tick_unix, jumped.last_tick_unix);
+        assert_eq!(stepped, jumped);
+    }
+
+    #[test]
     fn memory_store_round_trip() {
         let mut world = World::generate(5, 1_700_000_000).expect("layout");
         world.step();
@@ -3452,13 +3519,33 @@ mod tests {
     fn renewable_food_feeds_ten_thousand_after_the_opening_stores() {
         let world = World::generate(49, 1_700_000_000).expect("layout");
         let scale = world.food_plant_scale();
-        let day_fraction = 16.0 / 24.0;
-        let hydro = world.hydro_area_m2() * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS * day_fraction;
-        let fish = world.fisher_count() as f64 * FISH_KG_PER_FISHER_DAY * (8.0 / 24.0);
-        let daily_need = POPULATION as f64 * crate::support::FOOD_KG_PER_PERSON_DAY;
+        let hydro: f64 = world
+            .crops
+            .iter()
+            .map(|crop| {
+                let staffed = f64::from(world.room_duty_minutes(crop.room_id));
+                crop.area_m2 * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS * (staffed / 1440.0)
+            })
+            .sum();
+        let watch_hours: f64 = world
+            .crew
+            .iter()
+            .filter(|crew| crew.department == Department::Fishing)
+            .map(|crew| f64::from(watch_duty_minutes(world.planned_watch_offset(crew))) / 60.0)
+            .sum();
+        assert!(
+            (watch_hours - 18.0).abs() < 1e-9,
+            "fishers have {watch_hours} watch-hours after Florida night"
+        );
+        let fish = watch_hours * FISH_KG_PER_FISHER_DAY / 24.0;
+        let daily_need = POPULATION as f64 * crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY;
+        assert!(
+            crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY
+                > crate::support::FOOD_KG_PER_PERSON_DAY
+        );
         assert!(
             (hydro + fish) * scale > daily_need,
-            "scaled renewable food {} kg cannot cover {daily_need} kg",
+            "scaled renewable food {} kg cannot cover {daily_need} kg after bread is gone",
             (hydro + fish) * scale
         );
         let meal = recipe(RecipeId::CookMeal)
@@ -3490,6 +3577,92 @@ mod tests {
             "fisher landed {caught} kg, expected {}",
             unscaled * fish_scale
         );
+    }
+
+    #[test]
+    fn compost_recycling_keeps_scaled_hydro_nutrients() {
+        let start = crate::unix_at_florida_minute(2026, 12, 26, 10 * 60).expect("10:00");
+        let mut world = World::generate(52, start).expect("layout");
+        let scale = world.food_plant_scale();
+        let compost_in = world
+            .scaled_recipe_pairs(
+                RecipeId::CompostNutrients,
+                recipe(RecipeId::CompostNutrients).inputs,
+            )
+            .into_iter()
+            .find(|(good, _)| *good == Good::CompostKg)
+            .map(|(_, qty)| qty)
+            .expect("scaled compost input");
+        let nutrients_out = world
+            .scaled_recipe_pairs(
+                RecipeId::CompostNutrients,
+                recipe(RecipeId::CompostNutrients).outputs,
+            )
+            .into_iter()
+            .find(|(good, _)| *good == Good::NutrientKg)
+            .map(|(_, qty)| qty)
+            .expect("scaled nutrient output");
+        assert!((compost_in - scale).abs() < 1e-9);
+        assert!((nutrients_out - 0.55 * scale).abs() < 1e-9);
+
+        let waste = world
+            .first_room(RoomKind::WasteTreatment)
+            .expect("waste treatment");
+        let duty_hours = f64::from(world.room_duty_minutes(waste)) / 60.0;
+        let batches = duty_hours / 2.0;
+        let recycled = batches * compost_in;
+        let hydro_compost: f64 = world
+            .crops
+            .iter()
+            .map(|crop| {
+                let staffed = f64::from(world.room_duty_minutes(crop.room_id));
+                crop.area_m2 * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS
+                    * (staffed / 1440.0)
+                    * scale
+                    * 0.25
+            })
+            .sum();
+        assert!(
+            recycled + 1e-9 >= hydro_compost,
+            "composting {recycled} kg cannot recycle {hydro_compost} kg of hydro compost"
+        );
+
+        let station = world
+            .stations
+            .iter()
+            .find(|station| station.recipe == Some(RecipeId::CompostNutrients))
+            .cloned()
+            .expect("compost station");
+        let worker = world
+            .crew
+            .iter()
+            .position(|crew| crew.station_id == Some(station.id))
+            .expect("waste worker");
+        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
+        world.crew[worker].watch_offset_min = on_shift_offset(minute);
+        world.crew[worker].health = 1.0;
+        world.crew[worker].fatigue = 0.0;
+        world.crew[worker].hunger = 0.0;
+        world.crew[worker].thirst = 0.0;
+        place(&mut world, worker, station.room_id);
+        world
+            .stocks
+            .retain(|stock| stock.good != Good::CompostKg && stock.good != Good::NutrientKg);
+        let job_id = world.next_job_id;
+        world.next_job_id += 1;
+        world.jobs.push(Job {
+            id: job_id,
+            station_id: station.id,
+            recipe: RecipeId::CompostNutrients,
+            elapsed_seconds: recipe(RecipeId::CompostNutrients).duration_seconds - 1.0,
+        });
+        world.step();
+        assert!(
+            (world.total(Good::NutrientKg) - nutrients_out).abs() < 1e-6,
+            "scaled compost left {} kg nutrients, expected {nutrients_out}",
+            world.total(Good::NutrientKg)
+        );
+        assert!(world.total(Good::CompostKg) < 1e-6);
     }
 
     #[test]

@@ -86,7 +86,7 @@ Recipes are fixed data in `sim::recipes`. A job consumes its inputs when it star
 
 Skill matches the recipe as follows. `BakeBread` matches Baking. `CookMeal` matches Cooking. `Desalinate`, `RecycleMetal`, and `CompostNutrients` match Engineering. `SpinCloth` and `SewGarment` match Sewing. `SawPlanks` and `RepairTools` match Carpentry. `ForgeFitting` matches Metalwork. `WashClothes` matches General.
 
-The published bakery and galley batches stay 1.40 kg of bread and 0.55 kg of meal. Those two recipes multiply inputs, outputs, and energy by the food-plant scale, the same way desalination keeps its published batch and multiplies the plant.
+The published bakery, galley, and compost batches stay 1.40 kg of bread, 0.55 kg of meal, and 0.55 kg of nutrients. Those three recipes multiply inputs, outputs, and energy by the food-plant scale, the same way desalination keeps its published batch and multiplies the plant.
 
 One batch:
 
@@ -112,7 +112,7 @@ Fishing adds 8 kg per living on-shift fisher per day into the cold store, and on
 
 Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put while the hotel refrigeration load is fully served. If that load is short, cold stores spoil at the same 2 percent.
 
-The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. The food-plant scale is set so 16 daytime hours of hydroponics and fishing replace people × 0.6 kg, with a quarter extra. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 253, the 250 L hotel draw plus the 3 L drinking allowance.
+The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. The food-plant scale is set so staffed daytime hydroponics and fishing replace people × 0.8 kg of fish or vegetables after bread is gone, with a quarter extra. That 0.8 kg is four 0.20 kg bites, each relieving 0.25 hunger. Watch hours count only minutes outside Florida night, so the four fishers contribute 18 hours. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 253, the 250 L hotel draw plus the 3 L drinking allowance.
 
 ## Power, water, and waste
 

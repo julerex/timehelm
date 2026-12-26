@@ -4,13 +4,13 @@
 //! desalination batch stays 450 L. The ship plant multiplies that batch, and the
 //! matching transfer and treatment rates, so daytime production covers hotel
 //! water while the night watch is asleep. Renewable food uses the same idea:
-//! bakery, galley, hydroponics, and fishing keep their published recipes and
-//! rates, and the ship multiplies the output so 10,000 people can eat after the
-//! opening stores are gone.
+//! bakery, galley, composting, hydroponics, and fishing keep their published
+//! recipes and rates, and the ship multiplies the output so 10,000 people can
+//! eat after the opening stores are gone.
 
 use serde::{Deserialize, Serialize};
 
-use crate::florida::POPULATION;
+use crate::florida::{is_night_minute, POPULATION};
 use crate::kinds::RoomKind;
 use crate::world::{Room, STEP_SECONDS};
 
@@ -62,26 +62,37 @@ pub fn water_l_per_person_day() -> f64 {
 
 /// Edible kilograms one person needs in a day. Food-days divide by this.
 pub const FOOD_KG_PER_PERSON_DAY: f64 = 0.6;
+/// Fish or vegetables one person eats in a day after bread and meals are gone.
+/// Hunger rises 1.0 per day. A 0.20 kg bite relieves 0.25, so four bites cover it.
+pub const FOOD_FALLBACK_KG_PER_PERSON_DAY: f64 = 0.80;
 /// Published hydroponic harvest, kilograms of vegetables per square metre.
 pub const HYDRO_YIELD_KG_PER_M2: f64 = 0.12;
 /// Published hydroponic cycle, staffed days.
 pub const HYDRO_CYCLE_DAYS: f64 = 28.0;
 /// Published catch, kilograms per fisher who is present for a full day.
 pub const FISH_KG_PER_FISHER_DAY: f64 = 8.0;
-/// A fisher's watch is 8 hours.
-const FISH_WATCH_FRACTION: f64 = 8.0 / 24.0;
 /// Extra daytime food so walks to the galley do not empty the store.
 const FOOD_PLANT_MARGIN: f64 = 1.25;
+/// An 8-hour watch, in minutes.
+const WATCH_MINUTES: u32 = 8 * 60;
 
-/// Scale renewable food so a 16-hour Florida day feeds everyone aboard.
-/// `hydro_m2` is the planted area and `fishers` is the fishing roster.
-pub fn food_plant_scale(hydro_m2: f64, fishers: usize) -> f64 {
-    let daily = POPULATION as f64 * FOOD_KG_PER_PERSON_DAY;
-    let day_fraction = DAY_MINUTES / (24.0 * 60.0);
-    let hydro = hydro_m2 * HYDRO_YIELD_KG_PER_M2 / HYDRO_CYCLE_DAYS * day_fraction;
-    let fish = fishers as f64 * FISH_KG_PER_FISHER_DAY * FISH_WATCH_FRACTION;
-    let baseline = (hydro + fish).max(1e-6);
-    (daily / baseline * FOOD_PLANT_MARGIN).max(1.0)
+/// Minutes one watch is on duty outside Florida night.
+pub fn watch_duty_minutes(offset_min: u32) -> u32 {
+    (0..1440)
+        .filter(|&minute| !is_night_minute(minute) && on_watch(offset_min, minute))
+        .count() as u32
+}
+
+fn on_watch(offset_min: u32, minute_of_day: u32) -> bool {
+    (minute_of_day + offset_min) % 1440 < WATCH_MINUTES
+}
+
+/// Scale renewable food so staffed daytime harvest covers everyone aboard
+/// after bread is gone. `unscaled_kg_per_day` is hydroponics plus fishing
+/// at the published rates, counting only watches that fall outside Florida night.
+pub fn food_plant_scale(unscaled_kg_per_day: f64) -> f64 {
+    let daily = POPULATION as f64 * FOOD_FALLBACK_KG_PER_PERSON_DAY;
+    (daily / unscaled_kg_per_day.max(1e-6) * FOOD_PLANT_MARGIN).max(1.0)
 }
 
 pub const ENGINE_REPAIR_MINUTES: u32 = 30;
@@ -246,6 +257,20 @@ mod tests {
         assert!((installed - 89_310.0).abs() < 1e-6, "installed {installed}");
         assert!((world.total(crate::kinds::Good::LngKg) - LNG_ENDOWMENT_KG).abs() < 1e-6);
         assert!(world.support.switchgear_ok);
+    }
+
+    #[test]
+    fn florida_night_leaves_eighteen_fisher_watch_hours() {
+        let hours: f64 = (0..4)
+            .map(|index| f64::from(watch_duty_minutes((index % 3) * 480)) / 60.0)
+            .sum();
+        assert!(
+            (hours - 18.0).abs() < 1e-9,
+            "four fishers have {hours} watch-hours"
+        );
+        assert_eq!(watch_duty_minutes(0), 120);
+        assert_eq!(watch_duty_minutes(480), 360);
+        assert_eq!(watch_duty_minutes(960), 480);
     }
 
     #[test]
