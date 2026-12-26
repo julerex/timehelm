@@ -3,7 +3,8 @@
 //! The deck you have open shows its rooms. Decks below it keep the outer shell
 //! and a lid, so you see the outside of the ship there instead of those rooms.
 //!
-//! Camera actions live in a leafwing action map. Press K for the keymap.
+//! Camera actions live in a leafwing action map. Press K for the keymap, H for help,
+//! and G for the goto palette.
 //! Interaction actions are registered and left unbound.
 
 use crate::balcony_glass::{
@@ -19,6 +20,7 @@ use crate::deck_geometry::{
     procedural_deck_plan_texture_image, ship_bulwark_mesh, ship_hull_plate, zone_cut_mesh,
     HULL_PLATE_HALF_THICKNESS_M,
 };
+use crate::goto::{locations_for_world, typed_char, GotoLocation, GotoPalette};
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::sea::{
     animate_sea, sea_mesh, sea_skirt_mesh, split_pool_mesh, SeaMaterial, SeaPlugin, SeaSurface,
@@ -32,7 +34,9 @@ use crate::venue_props::{lifeboat_mesh, venue_mesh, LIFEBOAT_DECK};
 use crate::viewer_net::{drain_inbox, start_inbox, LiveWorld};
 use bevy::camera::ScalingMode;
 use bevy::core_pipeline::Skybox;
+use bevy::input::keyboard::KeyboardInput;
 use bevy::input::mouse::{MouseMotion, MouseScrollUnit, MouseWheel};
+use bevy::input::ButtonState;
 use bevy::mesh::{Indices, VertexAttributeValues};
 use bevy::pbr::{Material, MaterialPlugin, MeshMaterial3d};
 use bevy::prelude::*;
@@ -130,6 +134,10 @@ enum ViewerAction {
     #[actionlike(Button)]
     Keymap,
     #[actionlike(Button)]
+    Help,
+    #[actionlike(Button)]
+    Goto,
+    #[actionlike(Button)]
     Plan,
     #[actionlike(Button)]
     Beacon,
@@ -194,6 +202,16 @@ const BINDINGS: &[Binding] = &[
         available: true,
     },
     Binding {
+        action: "Help",
+        keys: "H",
+        available: true,
+    },
+    Binding {
+        action: "Goto",
+        keys: "G",
+        available: true,
+    },
+    Binding {
         action: "Plan",
         keys: "P",
         available: true,
@@ -216,6 +234,15 @@ struct HoverText;
 
 #[derive(Component)]
 struct KeymapPanel;
+
+#[derive(Component)]
+struct GotoPanel;
+
+#[derive(Component)]
+struct GotoQueryText;
+
+#[derive(Component)]
+struct GotoSuggestionsText;
 
 #[derive(Component)]
 struct CrewBody {
@@ -369,6 +396,7 @@ pub fn run_app_3d() {
         .insert_resource(CurrentDeck(8))
         .insert_resource(CameraRig::default_for_deck(8))
         .insert_resource(KeymapOpen(false))
+        .insert_resource(GotoPalette::default())
         .insert_resource(ActiveBeacon::default())
         .insert_resource(PlanView {
             enabled: false,
@@ -396,6 +424,8 @@ pub fn run_app_3d() {
                 camera_controls,
                 apply_camera,
                 deck_and_keymap,
+                goto_palette,
+                sync_goto_panel,
                 target_beacon,
                 sync_clip,
             )
@@ -538,6 +568,8 @@ fn viewer_input_map() -> InputMap<ViewerAction> {
         .with(ViewerAction::DeckUp, KeyCode::PageUp)
         .with(ViewerAction::DeckDown, KeyCode::PageDown)
         .with(ViewerAction::Keymap, KeyCode::KeyK)
+        .with(ViewerAction::Help, KeyCode::KeyH)
+        .with(ViewerAction::Goto, KeyCode::KeyG)
         .with(ViewerAction::Plan, KeyCode::KeyP)
         .with(ViewerAction::Beacon, KeyCode::KeyT)
         .with(ViewerAction::OrbitDrag, MouseButton::Right)
@@ -581,13 +613,13 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
             ));
         });
 
-    let mut lines = String::from("Keymap\n");
+    let mut lines = String::from("Help\n");
     for binding in BINDINGS {
         let state = if binding.available { "" } else { " (locked)" };
         lines.push_str(&format!("{} — {}{state}\n", binding.action, binding.keys));
     }
     lines.push_str(
-        "\nViewers cannot change the ship. Interaction stays in the action map for later.",
+        "\nH opens this help page. G opens goto: type a room or deck, then Enter.\nViewers cannot change the ship. Interaction stays in the action map for later.",
     );
 
     commands.spawn((
@@ -612,6 +644,53 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
             TextColor(Color::srgb(0.92, 0.95, 0.98)),
         )],
     ));
+
+    commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(72.0),
+                left: Val::Percent(50.0),
+                margin: UiRect::left(Val::Px(-210.0)),
+                width: Val::Px(420.0),
+                padding: UiRect::all(Val::Px(12.0)),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(6.0),
+                display: Display::None,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.06, 0.09, 0.14, 0.94)),
+            UiTargetCamera(ui_camera),
+            GotoPanel,
+        ))
+        .with_children(|parent| {
+            parent.spawn((
+                Text::new("Goto"),
+                TextFont {
+                    font_size: 16.0,
+                    ..default()
+                },
+                TextColor(Color::WHITE),
+            ));
+            parent.spawn((
+                Text::new(""),
+                TextFont {
+                    font_size: 15.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(0.92, 0.95, 0.98)),
+                GotoQueryText,
+            ));
+            parent.spawn((
+                Text::new(""),
+                TextFont {
+                    font_size: 14.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(0.82, 0.88, 0.92)),
+                GotoSuggestionsText,
+            ));
+        });
 }
 
 #[allow(
@@ -954,11 +1033,17 @@ fn animate_crew(
 fn camera_controls(
     time: Res<Time>,
     actions: Query<&ActionState<ViewerAction>>,
+    goto: Res<GotoPalette>,
     mut scroll: MessageReader<MouseWheel>,
     mut motion: MessageReader<MouseMotion>,
     mut rig: ResMut<CameraRig>,
     mut plan: ResMut<PlanView>,
 ) {
+    if goto.open {
+        for _ in scroll.read() {}
+        for _ in motion.read() {}
+        return;
+    }
     let Ok(action) = actions.single() else {
         return;
     };
@@ -1061,6 +1146,7 @@ fn apply_camera(
 
 fn deck_and_keymap(
     actions: Query<&ActionState<ViewerAction>>,
+    goto: Res<GotoPalette>,
     mut deck: ResMut<CurrentDeck>,
     mut keymap: ResMut<KeymapOpen>,
     mut panels: Query<&mut Node, With<KeymapPanel>>,
@@ -1068,19 +1154,21 @@ fn deck_and_keymap(
     let Ok(action) = actions.single() else {
         return;
     };
-    // The cut moves with the deck. The camera target stays where the player left it.
-    if action.just_pressed(&ViewerAction::DeckUp) {
-        if let Some(next) = stepped_deck(deck.0, true) {
-            deck.0 = next;
+    if !goto.open {
+        // The cut moves with the deck. The camera target stays where the player left it.
+        if action.just_pressed(&ViewerAction::DeckUp) {
+            if let Some(next) = stepped_deck(deck.0, true) {
+                deck.0 = next;
+            }
         }
-    }
-    if action.just_pressed(&ViewerAction::DeckDown) {
-        if let Some(next) = stepped_deck(deck.0, false) {
-            deck.0 = next;
+        if action.just_pressed(&ViewerAction::DeckDown) {
+            if let Some(next) = stepped_deck(deck.0, false) {
+                deck.0 = next;
+            }
         }
-    }
-    if action.just_pressed(&ViewerAction::Keymap) {
-        keymap.0 = !keymap.0;
+        if action.just_pressed(&ViewerAction::Keymap) || action.just_pressed(&ViewerAction::Help) {
+            keymap.0 = !keymap.0;
+        }
     }
     let display = if keymap.0 {
         Display::Flex
@@ -1092,18 +1180,134 @@ fn deck_and_keymap(
     }
 }
 
+fn goto_palette(
+    actions: Query<&ActionState<ViewerAction>>,
+    live: Res<LiveWorld>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut typed: MessageReader<KeyboardInput>,
+    mut palette: ResMut<GotoPalette>,
+    mut rig: ResMut<CameraRig>,
+    mut deck: ResMut<CurrentDeck>,
+) {
+    let Ok(action) = actions.single() else {
+        return;
+    };
+    if !palette.open {
+        typed.clear();
+        if action.just_pressed(&ViewerAction::Goto) {
+            palette.open_with(locations_for_world(live.snapshot.as_ref()));
+        }
+        return;
+    }
+
+    if keys.just_pressed(KeyCode::Escape) {
+        typed.clear();
+        palette.close();
+        return;
+    }
+    if keys.just_pressed(KeyCode::ArrowDown) {
+        let last = palette.suggestions().len().saturating_sub(1);
+        palette.selected = (palette.selected + 1).min(last);
+    }
+    if keys.just_pressed(KeyCode::ArrowUp) {
+        palette.selected = palette.selected.saturating_sub(1);
+    }
+    if keys.just_pressed(KeyCode::Backspace) {
+        palette.query.pop();
+        palette.selected = 0;
+    }
+
+    for event in typed.read() {
+        if event.state != ButtonState::Pressed {
+            continue;
+        }
+        if let Some(text) = event.text.as_ref() {
+            for ch in text.chars().filter(|ch| !ch.is_control()) {
+                palette.query.push(ch);
+            }
+            palette.selected = 0;
+        } else if let Some(ch) = typed_char(event.key_code) {
+            palette.query.push(ch);
+            palette.selected = 0;
+        }
+    }
+
+    if keys.just_pressed(KeyCode::Enter) {
+        if let Some(location) = palette.chosen() {
+            apply_goto(&mut rig, &mut deck, &location);
+            palette.close();
+        }
+    }
+}
+
+fn apply_goto(rig: &mut CameraRig, deck: &mut CurrentDeck, location: &GotoLocation) {
+    rig.target = location.target;
+    deck.0 = location.deck;
+}
+
+fn sync_goto_panel(
+    palette: Res<GotoPalette>,
+    mut panels: Query<&mut Node, With<GotoPanel>>,
+    mut query_text: Query<&mut Text, (With<GotoQueryText>, Without<GotoSuggestionsText>)>,
+    mut suggestion_text: Query<&mut Text, (With<GotoSuggestionsText>, Without<GotoQueryText>)>,
+) {
+    let display = if palette.open {
+        Display::Flex
+    } else {
+        Display::None
+    };
+    for mut node in &mut panels {
+        node.display = display;
+    }
+    if !palette.open {
+        return;
+    }
+    let query_line = if palette.query.is_empty() {
+        "Type a room or deck".to_string()
+    } else {
+        palette.query.clone()
+    };
+    for mut text in &mut query_text {
+        if text.0 != query_line {
+            text.0 = query_line.clone();
+        }
+    }
+    let suggestions = palette.suggestions();
+    let mut lines = String::new();
+    if suggestions.is_empty() {
+        lines.push_str("No matching location");
+    } else {
+        for (index, location) in suggestions.iter().enumerate() {
+            let mark = if index == palette.selected { ">" } else { " " };
+            lines.push_str(&format!("{mark} {}\n", location.label));
+        }
+        lines.push_str("Enter moves the camera  ·  Esc closes");
+    }
+    for mut text in &mut suggestion_text {
+        if text.0 != lines {
+            text.0 = lines.clone();
+        }
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the beacon flash reads the camera target and skips T while goto is open"
+)]
 fn target_beacon(
     time: Res<Time>,
     actions: Query<&ActionState<ViewerAction>>,
+    goto: Res<GotoPalette>,
     rig: Res<CameraRig>,
     mut active: ResMut<ActiveBeacon>,
     bulb: Option<Res<BeaconBulb>>,
     mut commands: Commands,
     mut beacons: Query<(Entity, &mut Transform), With<TargetBeacon>>,
 ) {
-    let pressed = actions
-        .single()
-        .is_ok_and(|action| action.just_pressed(&ViewerAction::Beacon));
+    let pressed = !goto.open
+        && actions
+            .single()
+            .is_ok_and(|action| action.just_pressed(&ViewerAction::Beacon));
     if pressed {
         active.position = rig.target;
         active.remaining = TARGET_BEACON_SECONDS;
@@ -1294,11 +1498,13 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool) -> String {
         } else {
             "connecting"
         };
-        return format!("{clock}  ·  {state}  ·  {deck_name}  ·  {view}  ·  P plan  ·  K keymap");
+        return format!(
+            "{clock}  ·  {state}  ·  {deck_name}  ·  {view}  ·  P plan  ·  K keymap  ·  H help  ·  G goto"
+        );
     };
     let totals = &snapshot.totals;
     format!(
-        "{clock}  ·  {deck_name}  ·  {view}  ·  {} crew  ·  food {:.0} d  ·  water {:.0} d  ·  power {:.2}/{:.2} kWh/min  ·  P plan",
+        "{clock}  ·  {deck_name}  ·  {view}  ·  {} crew  ·  food {:.0} d  ·  water {:.0} d  ·  power {:.2}/{:.2} kWh/min  ·  P plan  ·  H help  ·  G goto",
         totals.crew,
         totals.food_days,
         totals.water_days,
@@ -2038,6 +2244,8 @@ mod tests {
         app.insert_resource(CameraRig::default_for_deck(6));
         app.insert_resource(CurrentDeck(6));
         app.insert_resource(KeymapOpen(false));
+        app.insert_resource(GotoPalette::default());
+        app.insert_resource(LiveWorld::default());
         app.insert_resource(ActiveBeacon::default());
         app.insert_resource(PlanView {
             enabled: false,
@@ -2047,7 +2255,13 @@ mod tests {
             .spawn((viewer_input_map(), ActionState::<ViewerAction>::default()));
         app.add_systems(
             Update,
-            (camera_controls, deck_and_keymap, target_beacon).chain(),
+            (
+                camera_controls,
+                deck_and_keymap,
+                goto_palette,
+                target_beacon,
+            )
+                .chain(),
         );
         app
     }
@@ -2064,6 +2278,68 @@ mod tests {
         app.update();
         key.press(app.world_mut());
         app.update();
+    }
+
+    fn tap(app: &mut App, key: KeyCode) {
+        key.press(app.world_mut());
+        app.update();
+        key.release(app.world_mut());
+        app.update();
+    }
+
+    fn type_text(app: &mut App, text: &str) {
+        for ch in text.chars() {
+            tap(app, key_for_char(ch));
+        }
+    }
+
+    fn key_for_char(ch: char) -> KeyCode {
+        match ch.to_ascii_lowercase() {
+            'a' => KeyCode::KeyA,
+            'b' => KeyCode::KeyB,
+            'c' => KeyCode::KeyC,
+            'd' => KeyCode::KeyD,
+            'e' => KeyCode::KeyE,
+            'f' => KeyCode::KeyF,
+            'g' => KeyCode::KeyG,
+            'h' => KeyCode::KeyH,
+            'i' => KeyCode::KeyI,
+            'j' => KeyCode::KeyJ,
+            'k' => KeyCode::KeyK,
+            'l' => KeyCode::KeyL,
+            'm' => KeyCode::KeyM,
+            'n' => KeyCode::KeyN,
+            'o' => KeyCode::KeyO,
+            'p' => KeyCode::KeyP,
+            'q' => KeyCode::KeyQ,
+            'r' => KeyCode::KeyR,
+            's' => KeyCode::KeyS,
+            't' => KeyCode::KeyT,
+            'u' => KeyCode::KeyU,
+            'v' => KeyCode::KeyV,
+            'w' => KeyCode::KeyW,
+            'x' => KeyCode::KeyX,
+            'y' => KeyCode::KeyY,
+            'z' => KeyCode::KeyZ,
+            '0' => KeyCode::Digit0,
+            '1' => KeyCode::Digit1,
+            '2' => KeyCode::Digit2,
+            '3' => KeyCode::Digit3,
+            '4' => KeyCode::Digit4,
+            '5' => KeyCode::Digit5,
+            '6' => KeyCode::Digit6,
+            '7' => KeyCode::Digit7,
+            '8' => KeyCode::Digit8,
+            '9' => KeyCode::Digit9,
+            ' ' => KeyCode::Space,
+            '-' => KeyCode::Minus,
+            '\'' => KeyCode::Quote,
+            other => panic!("no test key for {other}"),
+        }
+    }
+
+    fn live_snapshot() -> sim::WorldSnapshot {
+        sim::World::generate(1, 0).expect("layout").snapshot()
     }
 
     #[test]
@@ -2325,6 +2601,16 @@ mod tests {
         assert_eq!(pitch.keys, "R / F");
         assert_eq!(lift.keys, "C / V");
         assert_eq!(beacon.keys, "T");
+        let help = BINDINGS
+            .iter()
+            .find(|binding| binding.action == "Help")
+            .unwrap();
+        let goto = BINDINGS
+            .iter()
+            .find(|binding| binding.action == "Goto")
+            .unwrap();
+        assert_eq!(help.keys, "H");
+        assert_eq!(goto.keys, "G");
         assert_eq!(
             format!("{:?}", pan_binding()),
             format!(
@@ -2343,6 +2629,55 @@ mod tests {
                     .unwrap()[0]
             )
         );
+    }
+
+    #[test]
+    fn h_opens_the_help_page_and_g_opens_goto() {
+        let mut app = camera_app();
+        app.update();
+        assert!(!app.world().resource::<KeymapOpen>().0);
+        assert!(!app.world().resource::<GotoPalette>().open);
+
+        tap(&mut app, KeyCode::KeyH);
+        assert!(app.world().resource::<KeymapOpen>().0);
+        tap(&mut app, KeyCode::KeyH);
+        assert!(!app.world().resource::<KeymapOpen>().0);
+
+        tap(&mut app, KeyCode::KeyG);
+        assert!(app.world().resource::<GotoPalette>().open);
+        tap(&mut app, KeyCode::Escape);
+        assert!(!app.world().resource::<GotoPalette>().open);
+    }
+
+    #[test]
+    fn enter_moves_the_camera_target_to_a_suggested_location() {
+        let mut app = camera_app();
+        let snapshot = live_snapshot();
+        let bridge = snapshot
+            .rooms
+            .iter()
+            .find(|room| room.name == "Bridge" && room.deck == 12)
+            .expect("bridge");
+        let (x, y) = sim::polygon_centroid(&bridge.polygon);
+        let expected = Vec3::new(x, y, (12.0 + 0.45) * DECK_HEIGHT_M);
+        app.world_mut().resource_mut::<LiveWorld>().snapshot = Some(snapshot);
+        app.update();
+        let (start, _) = rig(&mut app);
+        assert_ne!(start, expected);
+
+        tap(&mut app, KeyCode::KeyG);
+        type_text(&mut app, "bridge");
+        let palette = app.world().resource::<GotoPalette>();
+        assert!(palette.open);
+        assert_eq!(palette.query, "bridge");
+        let suggestions = palette.suggestions();
+        assert_eq!(suggestions[0].label, "Bridge · Deck 12 Bridge");
+        assert_eq!(suggestions[0].target, expected);
+
+        tap(&mut app, KeyCode::Enter);
+        assert!(!app.world().resource::<GotoPalette>().open);
+        assert_eq!(rig(&mut app).0, expected);
+        assert_eq!(app.world().resource::<CurrentDeck>().0, 12);
     }
 
     #[test]
