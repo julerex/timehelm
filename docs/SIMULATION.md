@@ -34,7 +34,7 @@ Aft and forward atria are the stairs. Side alleys run the stateroom bands on dec
 
 The public plans and the sim disagree where a rectangle, one room kind, or an adjacent-deck stair cannot say what the ship does:
 
-- Decks 0 and 1 are not on the guest plans. The gas-generator hall, switchgear, and tank space sit low, in the machinery band. The viewer draws the sets, cabinets, and tank shells; there is no fuel-flow model. Wastewater tanks and an incinerator share the waste room on deck 1. Carpentry, the metal shop, sewing, and laundry are the deck 1 workshops, also below the guest plans.
+- Decks 0 and 1 are not on the guest plans. The gas-generator hall, switchgear, and tank space sit low, in the machinery band. The six engine rooms, the LNG tanks, and the switchgear now feed the hotel plant described under Power, water, and waste. Wastewater tanks and an incinerator share the waste room on deck 1. Carpentry, the metal shop, sewing, and laundry are the deck 1 workshops, also below the guest plans.
 - Lifeboats hang on the shell of Icon deck 6 (the Royal Promenade, sim index 6), seventeen bays. They are scenery, not rooms, because a room has to sit inside the hull.
 - Icon has 2,805 staterooms. The sim places 3.0 m wide cabins on the Icon bands: balcony interior 18.9 m², balcony 4.6 m², park cabin 17.4 m², inside 14.5 m², ocean view 17.4 m². A 0.12 m gap between cabins is a bulkhead, not a door. An en-suite bath is its own Head room, because a room has one kind. The generated ship holds 2,724 berths. The remaining gap to 2,805 is the hull and the Central Park opening: the parallel mid-body fits about 80 balcony cabins per side at 3.0 m, and the 25 m park hole leaves room for one park-cabin row per side, not a second interior row beside the park.
 - Casino Royale, the Royal Theater, Music Hall, Absolute Zero, the ice rink, the spa, and the sports court have no room kinds. They keep the real footprint as a named corridor, restaurant, bakery, mess, hydroponics plot, or the bridge. Absolute Zero is not separate from the aft dining room. Fishing is required by the crew rules and is a small starboard room on deck 7; Icon has no fishing venue.
@@ -80,7 +80,7 @@ A living person eats in a mess, restaurant, or galley when hunger is at least 0.
 
 ## Goods and recipes
 
-Quantities are kilograms. Litres of water are treated as kilograms. Environmental sources (seawater) are not taken from a tank. Environmental sinks (brine, vapor, wastewater, process loss) are not stored.
+Quantities are kilograms. Litres of water are treated as kilograms. Environmental sources (seawater) are not taken from a tank. Environmental sinks (brine, vapor, process loss) are not stored. Wastewater stays aboard until the treatment plant discharges it. LNG is stored in the fuel rooms.
 
 Recipes are fixed data in `sim::recipes`. A job consumes its inputs when it starts. Elapsed time increases only while a living on-shift assignee is in the station room and the station receives power. An empty room pauses the job and keeps the elapsed time it already has. One living on-shift assignee whose skill matches the recipe adds 60 seconds times the power fraction. A living on-shift assignee whose skill does not match adds half of that. Fatigue of 1 halves that person's share, and health below 0.55 halves it again. `CookMeal` and `BakeBread` set those people to cooking. Every other staffed recipe sets them to working.
 
@@ -104,26 +104,36 @@ One batch:
 
 Output is added to the station room. Cook meal output, the meal and the compost, is added to the first mess.
 
-Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction, and only while a living hydroponics crew member is in the room on shift. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light, air, and irrigation water are inflows, so crop mass is not a closed balance.
+Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. If that water is short, the crop does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance.
 
 Fishing adds 8 kg per living on-shift fisher per day into the cold store, and only while that person is in the fishing room. Fatigue of 1 halves that fisher's share. A dead fisher adds nothing. That catch is a renewable inflow.
 
-Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put.
+Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put while the hotel refrigeration load is fully served. If that load is short, cold stores spoil at the same 2 percent.
 
-The opening endowment is meant to last weeks: 2000 kg flour, 2000 kg vegetables, 600 kg fish, 120 kg bread, 80 kg meals, 30 000 L water, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber and metal are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by crew × 0.6. Water days are litres divided by crew × 3.
+The opening endowment is meant to last weeks: 2000 kg flour, 2000 kg vegetables, 600 kg fish, 120 kg bread, 80 kg meals, 30 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by crew × 0.6. Water days are litres divided by crew × 3.
 
-## Power
+## Power, water, and waste
 
-The solar plant is a constant 90 kW, so each minute has 1.5 kWh available. `allocate_power` serves lower `PowerClass` values first:
+The main plant is six dual-fuel sets in the engine rooms: three at 16 030 kW and three at 13 740 kW, 89 310 kW installed. The two LNG tanks start at 307 t each. Each minute the plant starts enough sets to cover the hotel load plus 15 percent spinning reserve, and it burns 0.155 kg of LNG per kWh served. A 90 kW solar array stays on the hotel bus as auxiliary power. If the tanks are empty, or the switchgear is down, the main sets stop and an 800 kW emergency bus plus solar carries clinic, HVAC, and hotel first.
+
+`allocate_power` serves lower `PowerClass` values first:
 
 1. Clinic (plus a 0.03 kWh/min base load)
-2. Galley
-3. Bakery
-4. Essential workshops
-5. Hydroponics (0.0008 kWh per m² per minute, about 48 W/m²)
-6. Desalination
+2. HVAC (420 kW plus 1.2 kW per living person)
+3. Galley
+4. Bakery
+5. Hotel (lighting, refrigeration, water pumps, and the waste plant)
+6. Essential workshops
+7. Desalination
+8. Hydroponics (0.0008 kWh per m² per minute, about 48 W/m²)
 
-A job asks for `energy_kwh * 60 / duration` only when it is already running, or when a living on-shift assignee is in the room and its inputs are in stock. Progress equals 60 seconds times the fraction of requested power it received, times the staff rate in Goods and recipes. Hydroponic lights and desalination therefore drop before the clinic and the galley.
+Hotel water use is 250 L per living person per day, drawn after drinking. Ninety percent of that draw becomes wastewater in the treatment room. Laundry wastewater is collected there too. A staffed, powered plant treats 80 L per minute and discharges the treated water. Fresh water made in a desalination room is pumped to the first water store at up to 2 000 L per minute while the hotel pumps have power. People still drink only from a water store.
+
+These hotel loads use the living crew on this world. Main musters 80 people. A later change to 10 000 people aboard would raise HVAC, hotel power, water, and sewage without changing the machinery.
+
+A set, the switchgear, or the HVAC plant can trip on a deterministic hash of the seed and the minute, about once in two weeks per item. A tripped engine stays down until an on-shift engineering crew member stands in that engine room for 30 minutes. Switchgear recovers when an engineering watch is in an electrical room. HVAC recovers when an engineering watch is in machinery or switchgear.
+
+A job asks for `energy_kwh * 60 / duration` only when it is already running, or when a living on-shift assignee is in the room and its inputs are in stock. Progress equals 60 seconds times the fraction of requested power it received, times the staff rate in Goods and recipes. Hydroponic lights therefore drop before the clinic, HVAC, and the galley.
 
 ## Authority
 
@@ -149,7 +159,7 @@ There is no participant role yet. `authorize` has nowhere to return `Ok(())`.
 
 ## Persistence
 
-`server/migrations` creates `world_meta`, `decks`, `rooms`, `doors`, `stations`, `crew`, `stocks`, `jobs`, and `crops`. `0002_companionship.sql` adds `crew.companionship` as `DOUBLE PRECISION NOT NULL DEFAULT 0.5`. Older `players`, `entities`, and `game_state` tables are left in place and unused. The API crew object does not include companionship.
+`server/migrations` creates `world_meta`, `decks`, `rooms`, `doors`, `stations`, `crew`, `stocks`, `jobs`, and `crops`. `0002_companionship.sql` adds `crew.companionship` as `DOUBLE PRECISION NOT NULL DEFAULT 0.5`. `0004_support_plant.sql` adds `world_meta.support_json`. A save from before that column loads as an empty plant, and the server rebuilds the six engines from the machinery rooms and restores the LNG endowment if that stock is missing. Older `players`, `entities`, and `game_state` tables are left in place and unused. The API crew object does not include companionship.
 
 The server applies migrations on startup when the database user can create tables. When `_sqlx_migrations` already matches this binary, startup skips DDL. It then loads the world or seeds it, catches up, and saves. It writes again at each minute boundary and on shutdown. Polygons are JSON. Enums are serde snake_case strings.
 

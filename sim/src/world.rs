@@ -13,11 +13,17 @@ use crate::kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 use crate::layout::build_ship;
 use crate::proto::format_unix_utc;
 use crate::recipes::{is_sink, is_source, recipe, RecipeId};
+use crate::support::{
+    irrigation_l, kwh_for_step, living_hotel_water_l, SupportPlant, EMERGENCY_KW,
+    ENGINE_REPAIR_MINUTES, HOTEL_BASE_KW, HOTEL_KW_PER_PERSON, HVAC_BASE_KW, HVAC_KW_PER_PERSON,
+    LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW, SEWAGE_FRACTION, WASTE_PLANT_KW,
+    WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW, WATER_TRANSFER_L_PER_MIN,
+};
 
 pub const STEP_SECONDS: i64 = 60;
 pub const WALK_METRES_PER_SECOND: f32 = 1.3;
 const WALK_PER_STEP: f32 = WALK_METRES_PER_SECOND * STEP_SECONDS as f32;
-/// Nameplate average of the ship's solar plant.
+/// Auxiliary solar on the hotel bus. The main plant is the six dual-fuel sets.
 pub const SOLAR_KW: f64 = 90.0;
 const CLINIC_BASE_KWH: f64 = 0.03;
 /// About 48 W/m² of grow lighting, expressed per minute.
@@ -52,6 +58,8 @@ pub struct World {
     pub crops: Vec<Crop>,
     pub next_job_id: u32,
     pub power: PowerReport,
+    #[serde(default)]
+    pub support: SupportPlant,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,6 +158,14 @@ pub struct PowerReport {
     pub hydro_served: f64,
     pub desal_demanded: f64,
     pub desal_served: f64,
+    #[serde(default)]
+    pub hvac_demanded: f64,
+    #[serde(default)]
+    pub hvac_served: f64,
+    #[serde(default)]
+    pub hotel_demanded: f64,
+    #[serde(default)]
+    pub hotel_served: f64,
 }
 
 impl Default for PowerReport {
@@ -165,6 +181,10 @@ impl Default for PowerReport {
             hydro_served: 0.0,
             desal_demanded: 0.0,
             desal_served: 0.0,
+            hvac_demanded: 0.0,
+            hvac_served: 0.0,
+            hotel_demanded: 0.0,
+            hotel_served: 0.0,
         }
     }
 }
@@ -221,6 +241,7 @@ impl World {
             crops: Vec::new(),
             next_job_id: 1,
             power: PowerReport::default(),
+            support: SupportPlant::default(),
         };
         world.crops = world
             .rooms
@@ -234,11 +255,32 @@ impl World {
             .collect();
         world.crew = muster(&world);
         world.endow();
+        world.hydrate_support();
         Ok(world)
     }
 
+    /// Rebuild plant state and LNG stock for a save that predates the hotel plant.
+    pub fn hydrate_support(&mut self) {
+        if !self.support.engines.is_empty() {
+            return;
+        }
+        self.support = SupportPlant::from_rooms(&self.rooms);
+        if self.total(Good::LngKg) <= 0.0 {
+            self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
+        }
+    }
+
     pub fn supply_kwh(&self) -> f64 {
-        self.solar_kw * (STEP_SECONDS as f64) / 3600.0
+        kwh_for_step(self.hotel_supply_kw())
+    }
+
+    fn hotel_supply_kw(&self) -> f64 {
+        let solar = self.solar_kw.max(0.0);
+        if self.support.emergency_online || !self.support.switchgear_ok {
+            EMERGENCY_KW + solar
+        } else {
+            self.support.available_main_kw() + solar
+        }
     }
 
     /// Advance every missed minute up to `now_unix`. A partial minute waits.
@@ -257,7 +299,9 @@ impl World {
         let minute = minute_of_day(self.last_tick_unix);
         self.tick_needs(minute);
         self.tick_clinic(minute);
+        self.tick_support_casualties(minute);
         let hydro_fraction = self.tick_power_and_jobs(minute);
+        self.tick_support_services(minute);
         self.tick_hydro(minute, hydro_fraction);
         self.tick_fishing(minute);
         self.tick_wear(minute);
@@ -321,6 +365,7 @@ impl World {
         self.deposit(RoomKind::Clinic, Good::MedicalKg, 25.0);
         self.deposit(RoomKind::Hydroponics, Good::NutrientKg, 400.0);
         self.deposit(RoomKind::WasteTreatment, Good::CompostKg, 150.0);
+        self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
     }
 
     fn deposit(&mut self, kind: RoomKind, good: Good, qty: f64) {
@@ -583,6 +628,53 @@ impl World {
         }
     }
 
+    fn tick_support_casualties(&mut self, minute: u32) {
+        self.support.maybe_trip(self.seed, self.last_tick_unix);
+        if !self.support.switchgear_ok && self.engineering_watch_in_electrical(minute) {
+            self.support.switchgear_ok = true;
+        }
+        if !self.support.hvac_ok && self.engineering_watch_aboard(minute) {
+            self.support.hvac_ok = true;
+        }
+        let engine_rooms: Vec<u32> = self
+            .support
+            .engines
+            .iter()
+            .map(|engine| engine.room_id)
+            .collect();
+        for (index, room_id) in engine_rooms.into_iter().enumerate() {
+            if !self.support.engines[index].tripped {
+                continue;
+            }
+            if self.engineering_watch_in_room(room_id, minute) {
+                self.support.engines[index].repair_minutes += 1;
+                if self.support.engines[index].repair_minutes >= ENGINE_REPAIR_MINUTES {
+                    self.support.engines[index].tripped = false;
+                    self.support.engines[index].repair_minutes = 0;
+                }
+            }
+        }
+    }
+
+    fn tick_support_services(&mut self, minute: u32) {
+        let living = self.crew.iter().filter(|crew| is_alive(crew)).count();
+        let hotel_l = living_hotel_water_l(living);
+        let drawn = self.take_up_to(Good::WaterL, hotel_l);
+        if drawn > 0.0 {
+            if let Some(room_id) = self.first_room(RoomKind::WasteTreatment) {
+                self.add_stock(room_id, Good::WastewaterL, drawn * SEWAGE_FRACTION);
+            }
+        }
+        self.collect_wastewater();
+        let pumps = fraction(self.power.hotel_served, self.power.hotel_demanded);
+        if pumps > 0.0 {
+            self.distribute_fresh_water(WATER_TRANSFER_L_PER_MIN * pumps);
+        }
+        if self.waste_plant_running(minute) {
+            self.take_up_to(Good::WastewaterL, WASTE_TREAT_L_PER_MIN);
+        }
+    }
+
     /// Returns the hydroponic power fraction for this minute (1 when there is no load).
     fn tick_power_and_jobs(&mut self, minute: u32) -> f64 {
         let mut demands: Vec<(PowerClass, f64)> = Vec::new();
@@ -590,6 +682,31 @@ impl World {
 
         demands.push((PowerClass::Clinic, CLINIC_BASE_KWH));
         tags.push(DemandTag::ClinicBase);
+
+        let living = self.crew.iter().filter(|crew| is_alive(crew)).count();
+        let hvac_kw = if self.support.hvac_ok {
+            HVAC_BASE_KW + HVAC_KW_PER_PERSON * living as f64
+        } else {
+            HVAC_BASE_KW * 0.15
+        };
+        demands.push((PowerClass::Hvac, kwh_for_step(hvac_kw)));
+        tags.push(DemandTag::Hvac);
+
+        let hotel_kw = HOTEL_BASE_KW
+            + HOTEL_KW_PER_PERSON * living as f64
+            + REFRIGERATION_KW
+            + WATER_PUMP_KW
+            + if self
+                .rooms
+                .iter()
+                .any(|room| room.kind == RoomKind::WasteTreatment)
+            {
+                WASTE_PLANT_KW
+            } else {
+                0.0
+            };
+        demands.push((PowerClass::Hotel, kwh_for_step(hotel_kw)));
+        tags.push(DemandTag::Hotel);
 
         let hydro_kwh: f64 = self
             .crops
@@ -618,22 +735,34 @@ impl World {
             tags.push(DemandTag::Station(index));
         }
 
+        let demand_kwh: f64 = demands.iter().map(|(_, kwh)| *kwh).sum();
+        self.support.dispatch(
+            demand_kwh * 3600.0 / STEP_SECONDS as f64,
+            self.total(Good::LngKg),
+        );
         let supply = self.supply_kwh();
         let served = allocate_power(supply, &demands);
-        let demand_kwh: f64 = demands.iter().map(|(_, kwh)| *kwh).sum();
+        let served_kwh: f64 = served.iter().sum();
+        let solar_kwh = kwh_for_step(self.solar_kw.max(0.0));
+        self.burn_lng((served_kwh - solar_kwh).max(0.0));
         self.power = PowerReport {
-            supply_kwh: supply,
-            demand_kwh,
-            clinic_demanded: class_sum(&demands, PowerClass::Clinic),
-            clinic_served: class_served(&demands, &served, PowerClass::Clinic),
-            galley_demanded: class_sum(&demands, PowerClass::Galley),
-            galley_served: class_served(&demands, &served, PowerClass::Galley),
-            hydro_demanded: class_sum(&demands, PowerClass::Hydroponics),
-            hydro_served: class_served(&demands, &served, PowerClass::Hydroponics),
-            desal_demanded: class_sum(&demands, PowerClass::Desalination),
-            desal_served: class_served(&demands, &served, PowerClass::Desalination),
+            supply_kwh: json_kwh(supply),
+            demand_kwh: json_kwh(demand_kwh),
+            clinic_demanded: json_kwh(class_sum(&demands, PowerClass::Clinic)),
+            clinic_served: json_kwh(class_served(&demands, &served, PowerClass::Clinic)),
+            galley_demanded: json_kwh(class_sum(&demands, PowerClass::Galley)),
+            galley_served: json_kwh(class_served(&demands, &served, PowerClass::Galley)),
+            hydro_demanded: json_kwh(class_sum(&demands, PowerClass::Hydroponics)),
+            hydro_served: json_kwh(class_served(&demands, &served, PowerClass::Hydroponics)),
+            desal_demanded: json_kwh(class_sum(&demands, PowerClass::Desalination)),
+            desal_served: json_kwh(class_served(&demands, &served, PowerClass::Desalination)),
+            hvac_demanded: json_kwh(class_sum(&demands, PowerClass::Hvac)),
+            hvac_served: json_kwh(class_served(&demands, &served, PowerClass::Hvac)),
+            hotel_demanded: json_kwh(class_sum(&demands, PowerClass::Hotel)),
+            hotel_served: json_kwh(class_served(&demands, &served, PowerClass::Hotel)),
         };
 
+        let hvac_fraction = fraction(self.power.hvac_served, self.power.hvac_demanded);
         let mut hydro_fraction = 1.0;
         for (index, tag) in tags.iter().enumerate() {
             let fraction = if demands[index].1 <= 1e-12 {
@@ -642,14 +771,124 @@ impl World {
                 served[index] / demands[index].1
             };
             match tag {
-                DemandTag::ClinicBase => {}
-                DemandTag::Hydro => hydro_fraction = fraction,
+                DemandTag::ClinicBase | DemandTag::Hvac | DemandTag::Hotel => {}
+                DemandTag::Hydro => hydro_fraction = fraction * hvac_fraction,
                 DemandTag::Station(station_index) => {
                     self.advance_station(*station_index, minute, fraction);
                 }
             }
         }
         hydro_fraction
+    }
+
+    fn burn_lng(&mut self, generated_kwh: f64) {
+        if self.support.emergency_online && self.support.available_main_kw() <= 1e-9 {
+            return;
+        }
+        let burn = generated_kwh.max(0.0) * LNG_KG_PER_KWH;
+        let _ = self.take_up_to(Good::LngKg, burn);
+    }
+
+    fn collect_wastewater(&mut self) {
+        let Some(plant) = self.first_room(RoomKind::WasteTreatment) else {
+            return;
+        };
+        let rooms: Vec<u32> = self
+            .stocks
+            .iter()
+            .filter(|stock| {
+                stock.good == Good::WastewaterL && stock.room_id != plant && stock.qty > 0.0
+            })
+            .map(|stock| stock.room_id)
+            .collect();
+        for room_id in rooms {
+            let qty = self.room_qty(room_id, Good::WastewaterL);
+            if qty <= 0.0 {
+                continue;
+            }
+            if self.take_from_rooms(&[room_id], Good::WastewaterL, qty) {
+                self.add_stock(plant, Good::WastewaterL, qty);
+            }
+        }
+    }
+
+    fn distribute_fresh_water(&mut self, limit_l: f64) {
+        let Some(store) = self.first_room(RoomKind::WaterStore) else {
+            return;
+        };
+        let desal_rooms = self.rooms_of(RoomKind::Desalination);
+        let mut left = limit_l;
+        for room_id in desal_rooms {
+            if left <= 1e-9 {
+                break;
+            }
+            let qty = self.room_qty(room_id, Good::WaterL).min(left);
+            if qty <= 0.0 {
+                continue;
+            }
+            if self.take_from_rooms(&[room_id], Good::WaterL, qty) {
+                self.add_stock(store, Good::WaterL, qty);
+                left -= qty;
+            }
+        }
+    }
+
+    fn waste_plant_running(&self, minute: u32) -> bool {
+        let hotel = fraction(self.power.hotel_served, self.power.hotel_demanded);
+        if hotel <= 0.0 {
+            return false;
+        }
+        self.rooms
+            .iter()
+            .any(|room| room.kind == RoomKind::WasteTreatment && self.room_staffed(room.id, minute))
+    }
+
+    fn engineering_watch_aboard(&self, minute: u32) -> bool {
+        self.crew.iter().any(|crew| {
+            is_alive(crew)
+                && crew.department == Department::Engineering
+                && on_shift(crew.watch_offset_min, minute)
+                && self.rooms.get(crew.room_id as usize).is_some_and(|room| {
+                    matches!(room.kind, RoomKind::Engineering | RoomKind::Electrical)
+                })
+        })
+    }
+
+    fn engineering_watch_in_electrical(&self, minute: u32) -> bool {
+        self.crew.iter().any(|crew| {
+            is_alive(crew)
+                && crew.department == Department::Engineering
+                && on_shift(crew.watch_offset_min, minute)
+                && self
+                    .rooms
+                    .get(crew.room_id as usize)
+                    .is_some_and(|room| room.kind == RoomKind::Electrical)
+        })
+    }
+
+    fn engineering_watch_in_room(&self, room_id: u32, minute: u32) -> bool {
+        self.crew.iter().any(|crew| {
+            is_alive(crew)
+                && crew.department == Department::Engineering
+                && crew.room_id == room_id
+                && on_shift(crew.watch_offset_min, minute)
+        })
+    }
+
+    fn take_up_to(&mut self, good: Good, qty: f64) -> f64 {
+        if qty <= 0.0 {
+            return 0.0;
+        }
+        let available = self.total(good);
+        let take = available.min(qty);
+        if take <= 0.0 {
+            return 0.0;
+        }
+        if self.take_good(good, take) {
+            take
+        } else {
+            0.0
+        }
     }
 
     fn advance_station(&mut self, station_index: usize, minute: u32, fraction: f64) {
@@ -800,6 +1039,11 @@ impl World {
             } else {
                 0.0
             };
+            let area_m2 = self.crops[index].area_m2;
+            let water = irrigation_l(area_m2) * staff * fraction;
+            if water > 0.0 && self.take_up_to(Good::WaterL, water) + 1e-9 < water {
+                continue;
+            }
             self.crops[index].progress_days += (1.0 / 1440.0) * fraction * staff;
             if self.crops[index].progress_days + 1e-12 < HYDRO_CYCLE_DAYS {
                 continue;
@@ -1144,12 +1388,13 @@ impl World {
 
     fn spoil_perishables(&mut self) {
         let cold_stores = self.rooms_of(RoomKind::ColdStore);
+        let refrigerated = fraction(self.power.hotel_served, self.power.hotel_demanded) >= 0.999;
         for stock in &mut self.stocks {
             let perishable = matches!(
                 stock.good,
                 Good::MealKg | Good::BreadKg | Good::FishKg | Good::VegetablesKg
             );
-            if !perishable || cold_stores.contains(&stock.room_id) {
+            if !perishable || (refrigerated && cold_stores.contains(&stock.room_id)) {
                 continue;
             }
             stock.qty -= stock.qty * SPOIL_FRACTION;
@@ -1341,8 +1586,27 @@ fn emit_life(event: LifeEvent, line: &str) {
 
 enum DemandTag {
     ClinicBase,
+    Hvac,
+    Hotel,
     Hydro,
     Station(usize),
+}
+
+fn fraction(served: f64, demanded: f64) -> f64 {
+    if demanded <= 1e-12 {
+        1.0
+    } else {
+        (served / demanded).clamp(0.0, 1.0)
+    }
+}
+
+/// Keep reported kilowatt-hours stable across a JSON persist.
+fn json_kwh(value: f64) -> f64 {
+    if value == 0.0 {
+        0.0
+    } else {
+        (value * 1_000_000.0).round() / 1_000_000.0
+    }
 }
 
 fn class_sum(demands: &[(PowerClass, f64)], class: PowerClass) -> f64 {
@@ -1929,20 +2193,25 @@ mod tests {
         );
         assert!((served[1] - 0.4).abs() < 1e-9);
         assert!((served[3] - 0.4).abs() < 1e-9);
-        assert!((served[0] - 0.2).abs() < 1e-9);
-        assert!(served[2] < 1e-9);
+        assert!((served[2] - 0.2).abs() < 1e-9);
+        assert!(served[0] < 1e-9);
     }
 
     #[test]
     fn running_ship_throttles_hydroponics_before_the_clinic() {
         let mut world = World::generate(2, 1_700_000_000).expect("layout");
         world.solar_kw = 1.8;
+        world.support.switchgear_ok = false;
+        for engine in &mut world.support.engines {
+            engine.online = false;
+        }
         assert!(world.power.hydro_demanded == 0.0 || world.crops.len() >= 4);
         world.step();
         assert!(world.crops.len() >= 4);
         assert!(world.power.hydro_demanded > world.power.clinic_demanded);
         assert!((world.power.clinic_served - world.power.clinic_demanded).abs() < 1e-6);
         assert!(world.power.hydro_served + 1e-6 < world.power.hydro_demanded);
+        assert!(world.power.hvac_served + 1e-6 >= world.power.clinic_served);
     }
 
     #[test]
@@ -2366,12 +2635,12 @@ mod tests {
         world.crew[thirsty].thirst = 0.95;
         world.crew[thirsty].hunger = 0.2;
         world.crew[thirsty].health = 1.0;
-        let water_before = world.total(Good::WaterL);
+        let thirst_before = world.crew[thirsty].thirst;
         world.step();
         assert!(
-            (world.total(Good::WaterL) - water_before).abs() < 1e-9,
-            "water {water_before} -> {}",
-            world.total(Good::WaterL)
+            world.crew[thirsty].thirst + 1e-9 >= thirst_before,
+            "thirst {thirst_before} -> {}",
+            world.crew[thirsty].thirst
         );
     }
 
@@ -2613,6 +2882,74 @@ mod tests {
         let mut store = MemoryStore::default();
         store.save(&world);
         assert_eq!(store.load().as_ref(), Some(&world));
+    }
+
+    #[test]
+    fn engines_burn_lng_and_cover_the_hotel_load() {
+        let mut world = World::generate(41, 1_700_000_000).expect("layout");
+        let fuel_before = world.total(Good::LngKg);
+        world.step();
+        assert!(
+            world.power.supply_kwh > 10.0,
+            "supply {}",
+            world.power.supply_kwh
+        );
+        assert!(world.power.hvac_demanded > world.power.clinic_demanded);
+        assert!((world.power.hvac_served - world.power.hvac_demanded).abs() < 1e-6);
+        assert!(world.total(Good::LngKg) < fuel_before);
+        assert!(world.support.engines.iter().any(|engine| engine.online));
+        assert!(!world.support.emergency_online);
+    }
+
+    #[test]
+    fn empty_lng_tanks_drop_the_ship_onto_the_emergency_bus() {
+        let mut world = World::generate(42, 1_700_000_000).expect("layout");
+        world.stocks.retain(|stock| stock.good != Good::LngKg);
+        world.step();
+        assert!(world.support.emergency_online);
+        assert!(world.support.engines.iter().all(|engine| !engine.online));
+        assert!((world.power.clinic_served - world.power.clinic_demanded).abs() < 1e-6);
+        assert!(world.power.hydro_served + 1e-6 < world.power.hydro_demanded);
+    }
+
+    #[test]
+    fn hotel_water_becomes_sewage_and_desal_water_reaches_the_store() {
+        let mut world = World::generate(43, 1_700_000_000).expect("layout");
+        let desal = world.first_room(RoomKind::Desalination).expect("desal");
+        let store = world.first_room(RoomKind::WaterStore).expect("store");
+        world.add_stock(desal, Good::WaterL, 400.0);
+        let store_before = world.room_qty(store, Good::WaterL);
+        let sewage_before = world.total(Good::WastewaterL);
+        world.step();
+        assert!(world.room_qty(store, Good::WaterL) > store_before);
+        assert!(world.room_qty(desal, Good::WaterL) < 400.0);
+        assert!(world.total(Good::WastewaterL) > sewage_before);
+    }
+
+    #[test]
+    fn a_tripped_engine_needs_an_engineer_in_that_room() {
+        let mut world = World::generate(44, 1_700_000_000).expect("layout");
+        let room_id = world.support.engines[0].room_id;
+        world.support.engines[0].tripped = true;
+        world.support.engines[0].online = false;
+        world.step();
+        assert!(world.support.engines[0].tripped);
+        let engineer = world
+            .crew
+            .iter()
+            .position(|crew| crew.department == Department::Engineering)
+            .expect("engineer");
+        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
+        world.crew[engineer].watch_offset_min = on_watch(minute);
+        place(&mut world, engineer, room_id);
+        for _ in 0..ENGINE_REPAIR_MINUTES {
+            world.crew[engineer].watch_offset_min =
+                on_watch(minute_of_day(world.last_tick_unix + STEP_SECONDS));
+            place(&mut world, engineer, room_id);
+            world.support.engines[0].tripped = true;
+            world.step();
+        }
+        assert!(!world.support.engines[0].tripped);
     }
 
     #[test]

@@ -1,4 +1,5 @@
 //! Fixed recipes. Mass in equals mass out. Seawater and losses are explicit.
+//! Laundry wastewater is kept as ship stock until the treatment plant takes it.
 
 use crate::kinds::{Good, PowerClass, RoomKind};
 
@@ -52,12 +53,8 @@ pub struct Recipe {
 /// Drawn from the sea, not from a tank.
 pub const ENVIRONMENTAL_SOURCE: &[Good] = &[Good::SeawaterL];
 /// Discarded overboard or to the air. Not kept as ship stock.
-pub const ENVIRONMENTAL_SINK: &[Good] = &[
-    Good::BrineL,
-    Good::WaterVaporKg,
-    Good::WastewaterL,
-    Good::ProcessLossKg,
-];
+/// Wastewater stays aboard until the treatment plant discharges it.
+pub const ENVIRONMENTAL_SINK: &[Good] = &[Good::BrineL, Good::WaterVaporKg, Good::ProcessLossKg];
 
 pub fn is_source(good: Good) -> bool {
     ENVIRONMENTAL_SOURCE.contains(&good)

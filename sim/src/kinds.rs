@@ -166,6 +166,7 @@ pub enum Good {
     WaterVaporKg,
     WastewaterL,
     ProcessLossKg,
+    LngKg,
 }
 
 impl Good {
@@ -195,21 +196,24 @@ impl Good {
             Good::WaterVaporKg => "water vapor (kg)",
             Good::WastewaterL => "wastewater (L)",
             Good::ProcessLossKg => "process loss (kg)",
+            Good::LngKg => "LNG (kg)",
         }
     }
 }
 
-/// Who is throttled first when solar output is short.
-/// Lower values are served first. Hydroponics and desalination are last.
+/// Who is throttled first when the hotel bus is short.
+/// Lower values are served first. Hydroponics is last.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PowerClass {
     Clinic,
+    Hvac,
     Galley,
     Bakery,
+    Hotel,
     Essential,
-    Hydroponics,
     Desalination,
+    Hydroponics,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

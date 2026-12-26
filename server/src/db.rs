@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_json::Value;
 use sim::{
     Activity, CrewMember, Crop, Deck, Department, Door, DoorClass, Good, Job, PowerReport,
-    RecipeId, Room, Skill, Station, Stock, World,
+    RecipeId, Room, Skill, Station, Stock, SupportPlant, World,
 };
 use sqlx::{postgres::PgPoolOptions, PgPool};
 use std::time::Duration;
@@ -145,7 +145,7 @@ fn classify_migration_history(
 /// Load the singleton world. `Ok(None)` means the schema is empty and should be seeded.
 pub async fn load_world(pool: &PgPool) -> anyhow::Result<Option<World>> {
     let meta = sqlx::query_as::<_, MetaRow>(
-        "SELECT seed, last_tick_unix, solar_kw, next_job_id, power_json FROM world_meta WHERE id = 1",
+        "SELECT seed, last_tick_unix, solar_kw, next_job_id, power_json, support_json FROM world_meta WHERE id = 1",
     )
     .fetch_optional(pool)
     .await?;
@@ -313,14 +313,15 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
             .await?;
     }
     sqlx::query(
-        "INSERT INTO world_meta (id, seed, last_tick_unix, solar_kw, next_job_id, power_json)
-         VALUES (1, $1, $2, $3, $4, $5)
+        "INSERT INTO world_meta (id, seed, last_tick_unix, solar_kw, next_job_id, power_json, support_json)
+         VALUES (1, $1, $2, $3, $4, $5, $6)
          ON CONFLICT (id) DO UPDATE SET
             seed = EXCLUDED.seed,
             last_tick_unix = EXCLUDED.last_tick_unix,
             solar_kw = EXCLUDED.solar_kw,
             next_job_id = EXCLUDED.next_job_id,
             power_json = EXCLUDED.power_json,
+            support_json = EXCLUDED.support_json,
             updated_at = NOW()",
     )
     .bind(stored.meta.seed)
@@ -328,6 +329,7 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     .bind(stored.meta.solar_kw)
     .bind(stored.meta.next_job_id)
     .bind(&stored.meta.power_json)
+    .bind(&stored.meta.support_json)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -353,6 +355,7 @@ struct MetaRow {
     solar_kw: f64,
     next_job_id: i32,
     power_json: String,
+    support_json: String,
 }
 
 #[derive(sqlx::FromRow)]
@@ -450,6 +453,7 @@ fn encode_world(world: &World) -> StoredWorld {
             solar_kw: world.solar_kw,
             next_job_id: i32::try_from(world.next_job_id).unwrap_or(i32::MAX),
             power_json: serde_json::to_string(&world.power).expect("power report"),
+            support_json: serde_json::to_string(&world.support).expect("support plant"),
         },
         decks: world
             .decks
@@ -545,12 +549,19 @@ fn encode_world(world: &World) -> StoredWorld {
 
 fn decode_world(stored: StoredWorld) -> anyhow::Result<World> {
     let power: PowerReport = serde_json::from_str(&stored.meta.power_json)?;
-    Ok(World {
+    let support: SupportPlant =
+        if stored.meta.support_json.trim().is_empty() || stored.meta.support_json.trim() == "{}" {
+            SupportPlant::default()
+        } else {
+            serde_json::from_str(&stored.meta.support_json)?
+        };
+    let mut world = World {
         seed: u64::try_from(stored.meta.seed).unwrap_or(0),
         last_tick_unix: stored.meta.last_tick_unix,
         solar_kw: stored.meta.solar_kw,
         next_job_id: u32::try_from(stored.meta.next_job_id).unwrap_or(0),
         power,
+        support,
         decks: stored
             .decks
             .into_iter()
@@ -654,7 +665,9 @@ fn decode_world(stored: StoredWorld) -> anyhow::Result<World> {
                 area_m2: crop.area_m2,
             })
             .collect(),
-    })
+    };
+    world.hydrate_support();
+    Ok(world)
 }
 
 fn enum_str<T: Serialize>(value: &T) -> String {
