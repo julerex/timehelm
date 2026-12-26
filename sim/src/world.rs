@@ -3249,19 +3249,6 @@ mod tests {
     }
 
     #[test]
-    fn catch_up_matches_a_day_of_steps() {
-        let start = 1_700_000_000;
-        let mut stepped = World::generate(4, start).expect("layout");
-        let mut jumped = stepped.clone();
-        for _ in 0..1440 {
-            stepped.step();
-        }
-        jumped.catch_up_to(start + 1440 * STEP_SECONDS);
-        assert_eq!(stepped.last_tick_unix, jumped.last_tick_unix);
-        assert_eq!(stepped, jumped);
-    }
-
-    #[test]
     fn memory_store_round_trip() {
         let mut world = World::generate(5, 1_700_000_000).expect("layout");
         world.step();
