@@ -3,10 +3,16 @@
 //! Need and life transitions are logged from the step. Those lines are not
 //! read back into the world.
 
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use crate::fittings::{cabin_fittings, FittingKind};
+use crate::florida::{
+    florida_minute_of_day, is_night_minute, CREW_COUNT, POPULATION, SLEEPERS_PER_BERTH,
+};
 use crate::geom::{polygon_centroid, shared_edge_span, EdgeSpan};
 use crate::hull::point_in_polygon;
 use crate::kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
@@ -270,6 +276,11 @@ impl World {
         }
     }
 
+    /// Replace the roster with the current 10,000-person muster, keeping rooms and stocks.
+    pub fn remuster(&mut self) {
+        self.crew = muster(self);
+    }
+
     pub fn supply_kwh(&self) -> f64 {
         kwh_for_step(self.hotel_supply_kw())
     }
@@ -325,8 +336,13 @@ impl World {
 
     /// Nearest room of `kind` by door-graph hops. A tie keeps the lower room id.
     /// Unreachable rooms fall back to [`Self::first_room`].
+    #[cfg(test)]
     fn nearest_room(&self, adj: &[Vec<u32>], from: u32, kind: RoomKind) -> Option<u32> {
         let distances = hop_distances(adj, from);
+        self.nearest_room_from(&distances, kind)
+    }
+
+    fn nearest_room_from(&self, distances: &[Option<u32>], kind: RoomKind) -> Option<u32> {
         let mut best: Option<(u32, u32)> = None;
         for room in &self.rooms {
             if room.kind != kind {
@@ -346,15 +362,22 @@ impl World {
     }
 
     fn endow(&mut self) {
-        self.deposit(RoomKind::DryStore, Good::FlourKg, 2000.0);
-        self.deposit(RoomKind::DryStore, Good::SaltKg, 50.0);
-        self.deposit(RoomKind::DryStore, Good::YeastKg, 20.0);
+        let scale = POPULATION as f64 / CREW_COUNT as f64;
+        self.deposit(RoomKind::DryStore, Good::FlourKg, 2000.0 * scale);
+        self.deposit(RoomKind::DryStore, Good::SaltKg, 50.0 * scale);
+        self.deposit(RoomKind::DryStore, Good::YeastKg, 20.0 * scale);
         self.deposit(RoomKind::DryStore, Good::FibreKg, 250.0);
-        self.deposit(RoomKind::Bakery, Good::BreadKg, 120.0);
-        self.deposit(RoomKind::ColdStore, Good::VegetablesKg, 2000.0);
-        self.deposit(RoomKind::ColdStore, Good::FishKg, 600.0);
-        self.deposit(RoomKind::Mess, Good::MealKg, 80.0);
-        self.deposit(RoomKind::WaterStore, Good::WaterL, 30_000.0);
+        self.deposit(RoomKind::Bakery, Good::BreadKg, 120.0 * scale);
+        self.deposit(RoomKind::ColdStore, Good::VegetablesKg, 2000.0 * scale);
+        self.deposit(RoomKind::ColdStore, Good::FishKg, 600.0 * scale);
+        let messes = self.rooms_of(RoomKind::Mess);
+        if !messes.is_empty() {
+            let share = 80.0 * scale / messes.len() as f64;
+            for room_id in messes {
+                self.add_stock(room_id, Good::MealKg, share);
+            }
+        }
+        self.deposit(RoomKind::WaterStore, Good::WaterL, 30_000.0 * scale);
         self.deposit(RoomKind::TimberStore, Good::TimberKg, 2500.0);
         self.deposit(RoomKind::Carpentry, Good::PlankKg, 300.0);
         self.deposit(RoomKind::Carpentry, Good::ToolKg, 40.0);
@@ -362,7 +385,7 @@ impl World {
         self.deposit(RoomKind::MetalStore, Good::ScrapKg, 250.0);
         self.deposit(RoomKind::Sewing, Good::ClothKg, 100.0);
         self.deposit(RoomKind::Sewing, Good::GarmentKg, 400.0);
-        self.deposit(RoomKind::Clinic, Good::MedicalKg, 25.0);
+        self.deposit(RoomKind::Clinic, Good::MedicalKg, 25.0 * scale);
         self.deposit(RoomKind::Hydroponics, Good::NutrientKg, 400.0);
         self.deposit(RoomKind::WasteTreatment, Good::CompostKg, 150.0);
         self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
@@ -465,7 +488,7 @@ impl World {
                     (companionship_before + 1.0 / 1440.0).min(1.5)
                 };
             }
-            if on_shift(crew.watch_offset_min, minute) {
+            if working_now(crew.station_id, crew.watch_offset_min, minute) {
                 crew.fatigue = (crew.fatigue + 1.0 / 480.0).min(1.0);
                 if crew.activity != Activity::Eating && crew.activity != Activity::Treating {
                     crew.activity = Activity::Working;
@@ -531,9 +554,9 @@ impl World {
         for (index, event, detail) in notes {
             self.log_life(index, event, &detail);
         }
-        let dining = self.dining_rooms();
+        let dining: HashSet<u32> = self.dining_rooms().into_iter().collect();
         let cold_stores = self.rooms_of(RoomKind::ColdStore);
-        let water_rooms = self.rooms_of(RoomKind::WaterStore);
+        let water_rooms: HashSet<u32> = self.rooms_of(RoomKind::WaterStore).into_iter().collect();
         let meals_before = self.total(Good::MealKg);
         let water_before = self.total(Good::WaterL);
         let mut missed_meals = 0u32;
@@ -969,7 +992,7 @@ impl World {
                 crew.health > 0.0
                     && crew.station_id == Some(station_id)
                     && crew.room_id == station.room_id
-                    && on_shift(crew.watch_offset_min, minute)
+                    && working_now(crew.station_id, crew.watch_offset_min, minute)
             })
             .map(|crew| Self::hand_rate(recipe_id, crew))
             .sum()
@@ -1010,7 +1033,7 @@ impl World {
             if crew.health > 0.0
                 && crew.station_id == Some(station_id)
                 && crew.room_id == room_id
-                && on_shift(crew.watch_offset_min, minute)
+                && working_now(crew.station_id, crew.watch_offset_min, minute)
                 && crew.activity != Activity::Eating
                 && crew.activity != Activity::Treating
             {
@@ -1080,7 +1103,7 @@ impl World {
                 && room.kind == RoomKind::Fishing
                 && crew.room_id == room.id
                 && crew.health > 0.0
-                && on_shift(crew.watch_offset_min, minute)
+                && working_now(crew.station_id, crew.watch_offset_min, minute)
             {
                 present += if crew.fatigue >= 1.0 { 0.5 } else { 1.0 };
             }
@@ -1111,40 +1134,58 @@ impl World {
     }
 
     fn tick_movement(&mut self, minute: u32) {
-        let adj = adjacency(&self.doors, self.rooms.len());
-        let goals: Vec<u32> = self
-            .crew
-            .iter()
-            .map(|crew| self.goal_room(crew, minute, &adj))
-            .collect();
-        for (index, goal) in goals.into_iter().enumerate() {
-            if !is_alive(&self.crew[index]) {
-                continue;
+        let living = self.living_by_room();
+        let social = self.social_rooms();
+        let rooms = self.rooms.len();
+        let doors = self.doors.clone();
+        with_path_cache(rooms, &doors, |adj, hops| {
+            let goals: Vec<u32> = self
+                .crew
+                .iter()
+                .map(|crew| self.goal_room(crew, minute, adj, hops, &living, &social))
+                .collect();
+            let mut movers = MoveCache::new(self);
+            for (index, goal) in goals.into_iter().enumerate() {
+                if !is_alive(&self.crew[index]) {
+                    continue;
+                }
+                self.move_crew(index, goal, adj, hops, &mut movers);
             }
-            self.move_crew(index, goal, &adj);
-        }
+        });
     }
 
-    fn goal_room(&self, crew: &CrewMember, minute: u32, adj: &[Vec<u32>]) -> u32 {
+    fn goal_room(
+        &self,
+        crew: &CrewMember,
+        minute: u32,
+        adj: &[Vec<u32>],
+        hops: &mut HopCache,
+        living: &[u32],
+        social: &[u32],
+    ) -> u32 {
+        let distances = hops.distances(adj, crew.room_id);
         if crew.health < 0.55 {
-            if let Some(room_id) = self.nearest_room(adj, crew.room_id, RoomKind::Clinic) {
+            if let Some(room_id) = self.nearest_room_from(distances, RoomKind::Clinic) {
                 return room_id;
             }
         }
         if crew.thirst > 0.7 {
-            if let Some(room_id) = self.nearest_room(adj, crew.room_id, RoomKind::WaterStore) {
+            if let Some(room_id) = self.nearest_room_from(distances, RoomKind::WaterStore) {
                 return room_id;
             }
         }
         if crew.hunger > 0.7 {
-            if let Some(room_id) = self.nearest_dining_with_meal(adj, crew.room_id) {
+            if let Some(room_id) = self.nearest_dining_from(distances) {
                 return room_id;
             }
-            if let Some(room_id) = self.nearest_room(adj, crew.room_id, RoomKind::Mess) {
+            if let Some(room_id) = self.nearest_room_from(distances, RoomKind::Mess) {
                 return room_id;
             }
         }
-        if on_shift(crew.watch_offset_min, minute) {
+        if is_night_minute(minute) {
+            return crew.berth_id;
+        }
+        if working_now(crew.station_id, crew.watch_offset_min, minute) {
             if let Some(station_id) = crew.station_id {
                 if let Some(station) = self.stations.get(station_id as usize) {
                     return station.room_id;
@@ -1162,35 +1203,55 @@ impl World {
             if let Some(room_id) = self.first_room(RoomKind::Head) {
                 return room_id;
             }
-        } else if !on_shift(crew.watch_offset_min, minute)
+        } else if !working_now(crew.station_id, crew.watch_offset_min, minute)
             && crew.hunger <= 0.6
             && crew.companionship > 0.6
         {
-            if let Some(room_id) = self.company_room(crew.id) {
+            if let Some(room_id) = self.company_room(crew, living, social) {
                 return room_id;
             }
         }
-        self.mess_or_restaurant().unwrap_or(crew.berth_id)
+        self.social_room_for(crew.id, social)
+            .unwrap_or(crew.berth_id)
     }
 
-    fn company_room(&self, crew_id: u32) -> Option<u32> {
+    fn social_rooms(&self) -> Vec<u32> {
+        self.rooms
+            .iter()
+            .filter(|room| matches!(room.kind, RoomKind::Mess | RoomKind::Restaurant))
+            .map(|room| room.id)
+            .collect()
+    }
+
+    fn social_room_for(&self, crew_id: u32, social: &[u32]) -> Option<u32> {
+        if social.is_empty() {
+            None
+        } else {
+            Some(social[crew_id as usize % social.len()])
+        }
+    }
+
+    fn company_room(&self, crew: &CrewMember, living: &[u32], social: &[u32]) -> Option<u32> {
+        let mut occupied = Vec::new();
         let mut empty = None;
-        for room in &self.rooms {
-            if !matches!(room.kind, RoomKind::Mess | RoomKind::Restaurant) {
-                continue;
-            }
-            let occupied = self
-                .crew
-                .iter()
-                .any(|other| other.id != crew_id && other.health > 0.0 && other.room_id == room.id);
-            if occupied {
-                return Some(room.id);
-            }
-            if empty.is_none() {
-                empty = Some(room.id);
+        for &room_id in social {
+            let count = living.get(room_id as usize).copied().unwrap_or(0);
+            let others = if crew.health > 0.0 && crew.room_id == room_id {
+                count.saturating_sub(1)
+            } else {
+                count
+            };
+            if others >= 1 {
+                occupied.push(room_id);
+            } else if empty.is_none() {
+                empty = Some(room_id);
             }
         }
-        empty
+        if occupied.is_empty() {
+            empty
+        } else {
+            Some(occupied[crew.id as usize % occupied.len()])
+        }
     }
 
     fn living_by_room(&self) -> Vec<u32> {
@@ -1204,17 +1265,24 @@ impl World {
         counts
     }
 
-    fn move_crew(&mut self, index: usize, goal: u32, adj: &[Vec<u32>]) {
+    fn move_crew(
+        &mut self,
+        index: usize,
+        goal: u32,
+        adj: &[Vec<u32>],
+        hops: &mut HopCache,
+        movers: &mut MoveCache,
+    ) {
         let current = self.crew[index].room_id;
         if current == goal {
-            self.spread_in_room(index);
+            self.spread_in_room(index, movers);
             return;
         }
         let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue);
         if budget <= f32::EPSILON {
             return;
         }
-        let Some(next) = next_hop(adj, current, goal) else {
+        let Some(next) = next_hop_cached(adj, current, goal, hops) else {
             return;
         };
         let (target_deck, target_id, tx, ty, doorway) = {
@@ -1225,7 +1293,7 @@ impl World {
                 return;
             };
             let (tx, ty) = if next == goal {
-                self.stand_target(index, next)
+                self.stand_target(index, next, movers)
             } else {
                 polygon_centroid(&target.polygon)
             };
@@ -1250,66 +1318,66 @@ impl World {
         {
             self.crew[index].activity = Activity::Walking;
         }
+        movers.relocate(
+            index,
+            current,
+            self.crew[index].room_id,
+            self.crew[index].x,
+            self.crew[index].y,
+        );
         if self.crew[index].room_id == goal {
-            self.spread_in_room(index);
+            self.spread_in_room(index, movers);
         }
     }
 
     /// Point this person should occupy in `room_id`, ignoring their current coordinates.
-    fn stand_target(&self, index: usize, room_id: u32) -> (f32, f32) {
-        let (kind, polygon) = {
-            let Some(room) = self.rooms.get(room_id as usize) else {
-                return (self.crew[index].x, self.crew[index].y);
-            };
-            (room.kind, room.polygon.clone())
+    fn stand_target(&self, index: usize, room_id: u32, movers: &mut MoveCache) -> (f32, f32) {
+        let Some(polygon) = self.rooms.get(room_id as usize).map(|room| &room.polygon) else {
+            return (self.crew[index].x, self.crew[index].y);
         };
-        let doorway = doorway_midpoint(self, room_id);
-        let spots = stand_spots(kind, &polygon, doorway);
-        let occupied = self.other_points(room_id, index);
+        let spots = movers.spots(self, room_id).points.clone();
+        if movers.room_count(room_id) > spots.len() {
+            return polygon_centroid(polygon);
+        }
         spots
-            .points
-            .into_iter()
-            .find(|spot| !point_taken(*spot, &occupied))
-            .unwrap_or_else(|| polygon_centroid(&polygon))
+            .iter()
+            .copied()
+            .find(|spot| !movers.taken_by_other(room_id, index, *spot))
+            .unwrap_or_else(|| polygon_centroid(polygon))
     }
 
     /// Give a living person their own point when they are already in the goal room.
-    fn spread_in_room(&mut self, index: usize) {
+    fn spread_in_room(&mut self, index: usize, movers: &mut MoveCache) {
         if self.crew.get(index).is_none_or(|crew| crew.health <= 0.0) {
             return;
         }
         let room_id = self.crew[index].room_id;
         let current = (self.crew[index].x, self.crew[index].y);
-        let (kind, polygon) = {
-            let Some(room) = self.rooms.get(room_id as usize) else {
-                return;
-            };
-            (room.kind, room.polygon.clone())
+        let Some(polygon) = self
+            .rooms
+            .get(room_id as usize)
+            .map(|room| room.polygon.as_slice())
+        else {
+            return;
         };
-        let doorway = doorway_midpoint(self, room_id);
-        let spots = stand_spots(kind, &polygon, doorway);
-        let occupied = self.other_points(room_id, index);
-        if keeps_current(&spots, &polygon, current, &occupied) {
+        let spots = movers.spots(self, room_id).clone();
+        if movers.room_count(room_id) > spots.points.len() {
+            return;
+        }
+        if movers.keeps_current(room_id, index, &spots, polygon, current) {
             return;
         }
         let Some(point) = spots
             .points
-            .into_iter()
-            .find(|spot| !point_taken(*spot, &occupied))
+            .iter()
+            .copied()
+            .find(|spot| !movers.taken_by_other(room_id, index, *spot))
         else {
             return;
         };
         self.crew[index].x = point.0;
         self.crew[index].y = point.1;
-    }
-
-    fn other_points(&self, room_id: u32, except: usize) -> Vec<(f32, f32)> {
-        self.crew
-            .iter()
-            .enumerate()
-            .filter(|(index, crew)| *index != except && crew.room_id == room_id)
-            .map(|(_, crew)| (crew.x, crew.y))
-            .collect()
+        movers.relocate(index, room_id, room_id, point.0, point.1);
     }
 
     fn station_staffed(&self, station_id: u32, minute: u32) -> bool {
@@ -1320,7 +1388,7 @@ impl World {
             is_alive(crew)
                 && crew.station_id == Some(station_id)
                 && crew.room_id == station.room_id
-                && on_shift(crew.watch_offset_min, minute)
+                && working_now(crew.station_id, crew.watch_offset_min, minute)
         })
     }
 
@@ -1333,7 +1401,7 @@ impl World {
                         .get(station_id as usize)
                         .is_some_and(|station| station.room_id == room_id)
                 })
-                && on_shift(crew.watch_offset_min, minute)
+                && working_now(crew.station_id, crew.watch_offset_min, minute)
         })
     }
 
@@ -1382,7 +1450,7 @@ impl World {
             crew.room_id == room_id
                 && crew.health > 0.0
                 && crew.skill == Skill::Medicine
-                && on_shift(crew.watch_offset_min, minute)
+                && working_now(crew.station_id, crew.watch_offset_min, minute)
         })
     }
 
@@ -1429,8 +1497,7 @@ impl World {
     }
 
     /// Nearest mess, restaurant, or galley that holds a meal. A tie keeps the lower room id.
-    fn nearest_dining_with_meal(&self, adj: &[Vec<u32>], from: u32) -> Option<u32> {
-        let distances = hop_distances(adj, from);
+    fn nearest_dining_from(&self, distances: &[Option<u32>]) -> Option<u32> {
         let mut best: Option<(u32, u32)> = None;
         for room_id in self.dining_rooms() {
             if self.room_qty(room_id, Good::MealKg) + 1e-9 < MEAL_PORTION_KG {
@@ -1449,6 +1516,7 @@ impl World {
         best.map(|(_, id)| id).or_else(|| self.dining_with_meal())
     }
 
+    #[cfg(test)]
     fn mess_or_restaurant(&self) -> Option<u32> {
         self.rooms
             .iter()
@@ -1465,6 +1533,14 @@ impl World {
     }
 
     fn log_life(&self, index: usize, event: LifeEvent, detail: &str) {
+        let listening = if event.warns() {
+            tracing::enabled!(target: "timehelm::life", tracing::Level::WARN)
+        } else {
+            tracing::enabled!(target: "timehelm::life", tracing::Level::INFO)
+        };
+        if !listening {
+            return;
+        }
         let meals_kg = self.total(Good::MealKg);
         let water_l = self.total(Good::WaterL);
         let medical_kg = self.total(Good::MedicalKg);
@@ -1627,7 +1703,7 @@ fn class_served(demands: &[(PowerClass, f64)], served: &[f64], class: PowerClass
 }
 
 fn minute_of_day(unix: i64) -> u32 {
-    u32::try_from(unix.div_euclid(60).rem_euclid(1440)).unwrap_or(0)
+    florida_minute_of_day(unix)
 }
 
 fn is_alive(crew: &CrewMember) -> bool {
@@ -1637,6 +1713,186 @@ fn is_alive(crew: &CrewMember) -> bool {
 pub fn on_shift(offset_min: u32, minute_of_day: u32) -> bool {
     let local = (minute_of_day + offset_min) % 1440;
     local < 8 * 60
+}
+
+/// On duty only with a station, outside Florida night, and inside the 8-hour watch.
+fn working_now(station_id: Option<u32>, offset_min: u32, minute_of_day: u32) -> bool {
+    station_id.is_some() && !is_night_minute(minute_of_day) && on_shift(offset_min, minute_of_day)
+}
+
+struct MoveCache {
+    by_room: Vec<Vec<usize>>,
+    points: Vec<(f32, f32)>,
+    spots: Vec<Option<StandSpots>>,
+}
+
+impl MoveCache {
+    fn new(world: &World) -> Self {
+        let mut by_room = vec![Vec::new(); world.rooms.len()];
+        let mut points = Vec::with_capacity(world.crew.len());
+        for (index, crew) in world.crew.iter().enumerate() {
+            points.push((crew.x, crew.y));
+            if let Some(bucket) = by_room.get_mut(crew.room_id as usize) {
+                bucket.push(index);
+            }
+        }
+        Self {
+            by_room,
+            points,
+            spots: vec![None; world.rooms.len()],
+        }
+    }
+
+    fn spots(&mut self, world: &World, room_id: u32) -> &StandSpots {
+        let index = room_id as usize;
+        if index >= self.spots.len() {
+            self.spots.resize(index + 1, None);
+        }
+        if self.spots[index].is_none() {
+            if let Some(room) = world.rooms.get(index) {
+                let doorway = doorway_midpoint(world, room_id);
+                self.spots[index] = Some(stand_spots(room.kind, &room.polygon, doorway));
+            } else {
+                self.spots[index] = Some(StandSpots {
+                    beds: 0,
+                    points: Vec::new(),
+                });
+            }
+        }
+        self.spots[index].as_ref().expect("stand spots")
+    }
+
+    fn room_count(&self, room_id: u32) -> usize {
+        self.by_room
+            .get(room_id as usize)
+            .map(Vec::len)
+            .unwrap_or(0)
+    }
+
+    fn taken_by_other(&self, room_id: u32, except: usize, point: (f32, f32)) -> bool {
+        self.by_room
+            .get(room_id as usize)
+            .into_iter()
+            .flatten()
+            .copied()
+            .any(|index| {
+                index != except
+                    && self
+                        .points
+                        .get(index)
+                        .is_some_and(|other| same_point(*other, point))
+            })
+    }
+
+    fn keeps_current(
+        &self,
+        room_id: u32,
+        except: usize,
+        spots: &StandSpots,
+        polygon: &[[f32; 2]],
+        current: (f32, f32),
+    ) -> bool {
+        if !polygon_contains(polygon, current.0, current.1)
+            || self.taken_by_other(room_id, except, current)
+        {
+            return false;
+        }
+        let beds = &spots.points[..spots.beds];
+        if beds.is_empty() {
+            return true;
+        }
+        let on_bed = beds.iter().any(|bed| same_point(current, *bed));
+        let free_bed = beds
+            .iter()
+            .any(|bed| !self.taken_by_other(room_id, except, *bed));
+        on_bed || !free_bed
+    }
+
+    fn relocate(&mut self, index: usize, from: u32, to: u32, x: f32, y: f32) {
+        if let Some(point) = self.points.get_mut(index) {
+            *point = (x, y);
+        }
+        if from == to {
+            return;
+        }
+        if let Some(bucket) = self.by_room.get_mut(from as usize) {
+            bucket.retain(|&member| member != index);
+        }
+        if to as usize >= self.by_room.len() {
+            self.by_room.resize(to as usize + 1, Vec::new());
+        }
+        if let Some(bucket) = self.by_room.get_mut(to as usize) {
+            if !bucket.contains(&index) {
+                bucket.push(index);
+            }
+        }
+    }
+}
+
+struct PathCache {
+    rooms: usize,
+    doors: usize,
+    adj: Vec<Vec<u32>>,
+    hops: HopCache,
+}
+
+impl PathCache {
+    fn prepare(&mut self, rooms: usize, doors: &[Door]) {
+        if self.rooms == rooms && self.doors == doors.len() && !self.adj.is_empty() {
+            return;
+        }
+        self.rooms = rooms;
+        self.doors = doors.len();
+        self.adj = adjacency(doors, rooms);
+        self.hops = HopCache::new(rooms);
+    }
+}
+
+thread_local! {
+    static PATH_CACHE: RefCell<PathCache> = const {
+        RefCell::new(PathCache {
+            rooms: 0,
+            doors: 0,
+            adj: Vec::new(),
+            hops: HopCache { slots: Vec::new() },
+        })
+    };
+}
+
+fn with_path_cache<R>(
+    rooms: usize,
+    doors: &[Door],
+    run: impl FnOnce(&[Vec<u32>], &mut HopCache) -> R,
+) -> R {
+    PATH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        cache.prepare(rooms, doors);
+        let PathCache { adj, hops, .. } = &mut *cache;
+        run(adj, hops)
+    })
+}
+
+struct HopCache {
+    slots: Vec<Option<Vec<Option<u32>>>>,
+}
+
+impl HopCache {
+    fn new(rooms: usize) -> Self {
+        Self {
+            slots: vec![None; rooms],
+        }
+    }
+
+    fn distances(&mut self, adj: &[Vec<u32>], from: u32) -> &[Option<u32>] {
+        let index = from as usize;
+        if index >= self.slots.len() {
+            self.slots.resize(index + 1, None);
+        }
+        if self.slots[index].is_none() {
+            self.slots[index] = Some(hop_distances(adj, from));
+        }
+        self.slots[index].as_deref().unwrap_or(&[])
+    }
 }
 
 /// Full pace at health 1 and fatigue 0.
@@ -1722,6 +1978,7 @@ fn polygon_bounds(polygon: &[[f32; 2]]) -> (f32, f32, f32, f32) {
     (x0, y0, x1, y1)
 }
 
+#[derive(Clone)]
 struct StandSpots {
     beds: usize,
     points: Vec<(f32, f32)>,
@@ -1776,24 +2033,6 @@ fn push_spot(spots: &mut Vec<(f32, f32)>, hull: &[Vec2], point: (f32, f32)) {
     spots.push(point);
 }
 
-fn keeps_current(
-    spots: &StandSpots,
-    polygon: &[[f32; 2]],
-    current: (f32, f32),
-    occupied: &[(f32, f32)],
-) -> bool {
-    if !polygon_contains(polygon, current.0, current.1) || point_taken(current, occupied) {
-        return false;
-    }
-    let beds = &spots.points[..spots.beds];
-    if beds.is_empty() {
-        return true;
-    }
-    let on_bed = beds.iter().any(|bed| same_point(current, *bed));
-    let free_bed = beds.iter().any(|bed| !point_taken(*bed, occupied));
-    on_bed || !free_bed
-}
-
 fn doorway_midpoint(world: &World, room_id: u32) -> Option<[f32; 2]> {
     let polygon = world.rooms.get(room_id as usize)?.polygon.clone();
     for door in &world.doors {
@@ -1831,12 +2070,28 @@ fn adjacency(doors: &[Door], room_count: usize) -> Vec<Vec<u32>> {
     adj
 }
 
+fn next_hop_cached(adj: &[Vec<u32>], from: u32, to: u32, hops: &mut HopCache) -> Option<u32> {
+    if from == to || adj.is_empty() {
+        return None;
+    }
+    let distances = hops.distances(adj, to);
+    let here = distances.get(from as usize).copied().flatten()?;
+    if here == 0 {
+        return None;
+    }
+    adj.get(from as usize)?
+        .iter()
+        .copied()
+        .find(|&neighbor| distances.get(neighbor as usize).copied().flatten() == Some(here - 1))
+}
+
+#[cfg(test)]
 fn next_hop(adj: &[Vec<u32>], from: u32, to: u32) -> Option<u32> {
     if from == to || adj.is_empty() {
         return None;
     }
     let mut previous = vec![None; adj.len()];
-    let mut queue = std::collections::VecDeque::new();
+    let mut queue = VecDeque::new();
     let start = from as usize;
     if start >= adj.len() || (to as usize) >= adj.len() {
         return None;
@@ -1875,7 +2130,7 @@ fn hop_distances(adj: &[Vec<u32>], from: u32) -> Vec<Option<u32>> {
     if start >= adj.len() {
         return distances;
     }
-    let mut queue = std::collections::VecDeque::new();
+    let mut queue = VecDeque::new();
     distances[start] = Some(0);
     queue.push_back(from);
     while let Some(node) = queue.pop_front() {
@@ -1926,25 +2181,31 @@ fn muster(world: &World) -> Vec<CrewMember> {
     let mut cursor = [0usize; 16];
     let mut watch_index = [0u32; 16];
     let mut taken: Vec<Vec<(f32, f32)>> = vec![Vec::new(); world.rooms.len()];
+    let mut berth_fill = vec![0usize; world.rooms.len()];
     roster
         .into_iter()
         .enumerate()
         .map(|(index, (name, department, skill))| {
+            let crew_hand = index < CREW_COUNT;
             let bucket = dept_index(department) as usize;
-            let station_id = if buckets[bucket].is_empty() {
+            let station_id = if !crew_hand || buckets[bucket].is_empty() {
                 None
             } else {
                 let pick = cursor[bucket] % buckets[bucket].len();
                 cursor[bucket] += 1;
                 Some(buckets[bucket][pick])
             };
-            let offset = watch_index[bucket];
-            watch_index[bucket] = offset + 1;
-            let berth_id = if berths.is_empty() {
-                fallback
+            let offset = if crew_hand {
+                let next = watch_index[bucket];
+                watch_index[bucket] = next + 1;
+                next
             } else {
-                berths[index % berths.len()]
+                0
             };
+            let berth_id = assign_berth(&berths, fallback, &berth_fill);
+            if let Some(fill) = berth_fill.get_mut(berth_id as usize) {
+                *fill += 1;
+            }
             let deck = world.rooms.get(berth_id as usize).expect("berth room").deck;
             let occupied = taken.get(berth_id as usize).map_or(&[][..], Vec::as_slice);
             let (x, y) = muster_point(world, berth_id, occupied);
@@ -1972,6 +2233,17 @@ fn muster(world: &World) -> Vec<CrewMember> {
             }
         })
         .collect()
+}
+
+fn assign_berth(berths: &[u32], fallback: u32, fill: &[usize]) -> u32 {
+    if berths.is_empty() {
+        return fallback;
+    }
+    berths
+        .iter()
+        .copied()
+        .find(|id| fill.get(*id as usize).copied().unwrap_or(0) < SLEEPERS_PER_BERTH)
+        .unwrap_or_else(|| berths[fill.iter().sum::<usize>() % berths.len()])
 }
 
 fn department_for(kind: RoomKind) -> Department {
@@ -2122,7 +2394,7 @@ fn roster() -> Vec<(String, Department, Skill)> {
         (Department::Bridge, Skill::Seamanship, 4),
         (Department::Relief, Skill::General, 9),
     ];
-    let mut people = Vec::with_capacity(80);
+    let mut people = Vec::with_capacity(POPULATION);
     let mut name_index = 0;
     for (department, skill, count) in plan {
         for _ in 0..count {
@@ -2130,7 +2402,15 @@ fn roster() -> Vec<(String, Department, Skill)> {
             name_index += 1;
         }
     }
-    debug_assert_eq!(people.len(), 80);
+    debug_assert_eq!(people.len(), CREW_COUNT);
+    for index in CREW_COUNT..POPULATION {
+        people.push((
+            format!("Passenger {index:04}"),
+            Department::Relief,
+            Skill::General,
+        ));
+    }
+    debug_assert_eq!(people.len(), POPULATION);
     people
 }
 
@@ -2150,7 +2430,7 @@ mod tests {
     #[test]
     fn every_kind_sits_inside_its_hull() {
         let world = World::generate(1, 1_700_000_000).expect("layout");
-        assert_eq!(world.crew.len(), 80);
+        assert_eq!(world.crew.len(), POPULATION);
         for kind in RoomKind::ALL {
             assert!(
                 world.rooms.iter().any(|room| room.kind == kind),
@@ -2263,7 +2543,7 @@ mod tests {
             world.step();
             world.step();
         });
-        assert_eq!(world.crew.len(), 80);
+        assert_eq!(world.crew.len(), POPULATION);
         assert!(world.crew[0].health <= 0.0);
         assert!(world.crew[1].health <= 0.0);
         assert!(world.crew[2].health > 0.0 && world.crew[2].health < 0.55);
@@ -2445,7 +2725,9 @@ mod tests {
 
     #[test]
     fn perishables_spoil_outside_the_cold_store() {
-        let mut world = World::generate(33, 1439 * 60).expect("layout");
+        let start =
+            crate::unix_at_florida_minute(2026, 1, 15, 23 * 60 + 59).expect("florida 23:59");
+        let mut world = World::generate(33, start).expect("layout");
         let galley = world.first_room(RoomKind::Galley).expect("galley");
         let cold = world.first_room(RoomKind::ColdStore).expect("cold store");
         world.stocks.retain(|stock| stock.good != Good::MealKg);
@@ -2621,9 +2903,16 @@ mod tests {
         world.crew[hungry].hunger = 0.95;
         world.crew[hungry].thirst = 0.2;
         world.crew[hungry].health = 1.0;
-        let mess = world.first_room(RoomKind::Mess).expect("mess");
-        assert_ne!(station_room, mess);
-        assert_eq!(goal_of(&world, &world.crew[hungry], minute), mess);
+        let goal = goal_of(&world, &world.crew[hungry], minute);
+        assert_ne!(goal, station_room);
+        let goal_kind = world.rooms[goal as usize].kind;
+        assert!(
+            matches!(
+                goal_kind,
+                RoomKind::Mess | RoomKind::Restaurant | RoomKind::Galley
+            ),
+            "hungry crew walked toward {goal_kind:?}"
+        );
 
         let thirsty = world
             .crew
@@ -2734,7 +3023,7 @@ mod tests {
             world.step();
             world.step();
         });
-        assert_eq!(world.crew.len(), 80);
+        assert_eq!(world.crew.len(), POPULATION);
         assert_eq!(world.crew[0].id, id);
         assert_eq!(world.crew[0].health, 0.0);
         assert_eq!(world.crew[0].room_id, room_id);
@@ -3677,7 +3966,10 @@ mod tests {
 
     fn goal_of(world: &World, crew: &CrewMember, minute: u32) -> u32 {
         let adj = adjacency(&world.doors, world.rooms.len());
-        world.goal_room(crew, minute, &adj)
+        let living = world.living_by_room();
+        let social = world.social_rooms();
+        let mut hops = HopCache::new(world.rooms.len());
+        world.goal_room(crew, minute, &adj, &mut hops, &living, &social)
     }
 
     fn only_one_in(world: &mut World, index: usize, room_id: u32) {
@@ -3884,5 +4176,108 @@ mod tests {
             }
         }
         seen.into_iter().filter(|yes| *yes).count()
+    }
+
+    #[test]
+    fn ten_thousand_people_share_cabins_at_most_four() {
+        let world = World::generate(1, 1_700_000_000).expect("layout");
+        assert_eq!(world.crew.len(), POPULATION);
+        assert!(world.crew[..CREW_COUNT]
+            .iter()
+            .any(|crew| crew.station_id.is_some()));
+        assert!(world.crew[CREW_COUNT..]
+            .iter()
+            .all(|crew| crew.station_id.is_none()));
+        let berths = world
+            .rooms
+            .iter()
+            .filter(|room| room.kind == RoomKind::Berth)
+            .count();
+        assert!(berths > 0);
+        assert!(berths * SLEEPERS_PER_BERTH >= POPULATION);
+        let mut occupancy = vec![0usize; world.rooms.len()];
+        for crew in &world.crew {
+            occupancy[crew.berth_id as usize] += 1;
+        }
+        let fullest = occupancy.iter().copied().max().unwrap_or(0);
+        assert!(
+            fullest <= SLEEPERS_PER_BERTH,
+            "a cabin holds {fullest} sleepers"
+        );
+        assert!(world
+            .crew
+            .iter()
+            .any(|crew| crew.name.starts_with("Passenger ")));
+        assert_eq!(world.crew[0].name, "Amina Okonkwo");
+    }
+
+    #[test]
+    fn people_sleep_in_their_berths_at_florida_night() {
+        let start = crate::unix_at_florida_minute(2026, 12, 26, 23 * 60).expect("23:00");
+        let mut world = World::generate(8, start).expect("layout");
+        assert!(crate::is_florida_night(world.last_tick_unix + STEP_SECONDS));
+        world.step();
+        let sleeping = world
+            .crew
+            .iter()
+            .filter(|crew| crew.health > 0.0 && crew.activity == Activity::Sleeping)
+            .count();
+        let in_berth = world
+            .crew
+            .iter()
+            .filter(|crew| crew.health > 0.0 && crew.room_id == crew.berth_id)
+            .count();
+        assert_eq!(in_berth, POPULATION);
+        assert_eq!(sleeping, POPULATION);
+        assert!(world
+            .crew
+            .iter()
+            .all(|crew| crew.activity != Activity::Working));
+    }
+
+    #[test]
+    fn florida_minute_zero_is_local_midnight_not_utc() {
+        let midnight = crate::unix_at_florida_minute(2026, 1, 15, 0).expect("midnight");
+        assert_eq!(minute_of_day(midnight), 0);
+        assert_ne!(
+            u32::try_from(midnight.div_euclid(60).rem_euclid(1440)).unwrap_or(0),
+            0
+        );
+        let world = World::generate(2, midnight - STEP_SECONDS).expect("layout");
+        assert_eq!(
+            world.snapshot().clock_utc,
+            crate::format_unix_florida(midnight - STEP_SECONDS)
+        );
+        assert!(world.snapshot().clock_utc.ends_with(" EST"));
+    }
+
+    #[test]
+    fn a_passenger_walks_back_to_berth_and_sleeps_at_florida_night() {
+        let start = crate::unix_at_florida_minute(2026, 12, 26, 23 * 60).expect("23:00");
+        let mut world = World::generate(8, start).expect("layout");
+        let passenger = CREW_COUNT;
+        let berth = world.crew[passenger].berth_id;
+        let corridor = world
+            .rooms
+            .iter()
+            .find(|room| room.kind == RoomKind::Corridor && room.deck == world.crew[passenger].deck)
+            .expect("corridor")
+            .id;
+        place(&mut world, passenger, corridor);
+        world.crew[passenger].hunger = 0.2;
+        world.crew[passenger].thirst = 0.2;
+        world.crew[passenger].health = 1.0;
+        for _ in 0..40 {
+            world.step();
+            if world.crew[passenger].room_id == berth
+                && world.crew[passenger].activity == Activity::Sleeping
+            {
+                return;
+            }
+        }
+        panic!(
+            "passenger stayed in room {} activity {:?}",
+            world.crew[passenger].room_id, world.crew[passenger].activity
+        );
     }
 }

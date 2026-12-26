@@ -2,7 +2,7 @@
 
 The world is a `sim::World`. The server loads it from PostgreSQL, advances it, and saves it. The Bevy app only renders snapshots.
 
-Time is 1:1 with the wall clock. `World::step` covers 60 seconds. On boot the server calls `catch_up_to` for every missed minute since `last_tick_unix`. The step is deterministic: fixed crew order, no unseeded random numbers, so a day of catch-up matches a day of live steps.
+Time is 1:1 with the wall clock. The civil clock is Florida time (`America/New_York`), including daylight saving: Eastern Standard Time (UTC−5) or Eastern Daylight Time (UTC−4). `World::step` covers 60 seconds. Minute of day, watches, spoilage at local midnight, and night all use that Florida minute. Night is 22:00 inclusive to 06:00 exclusive. On boot the server calls `catch_up_to` for every missed minute since `last_tick_unix`. The step is deterministic: fixed crew order, no unseeded random numbers, so a day of catch-up matches a day of live steps.
 
 ## Hull and decks
 
@@ -48,7 +48,7 @@ The public plans and the sim disagree where a rectangle, one room kind, or an ad
 
 ## Crew
 
-Eighty named people are seeded from a stored seed. They share 4-berth cabins. Departments and counts:
+Ten thousand people are seeded from a stored seed: the original 80 named crew, then passengers `Passenger 0080` through `Passenger 9999`. The Icon cabin plan still has 2,724 berths, so up to four people share a cabin. That is enough beds for everyone to sleep at Florida night. A saved world whose roster is not 10,000 people is generated again from the stored seed. Departments and counts for the 80 crew:
 
 | Department | People |
 | --- | --- |
@@ -70,7 +70,7 @@ Eighty named people are seeded from a stored seed. They share 4-berth cabins. De
 
 Health at or below 0 is death. The body stays in the crew list, in the room and at the coordinates where they fell. A dead person does not eat, drink, walk, or fish, and does not staff a station or a room. The clinic does not raise that health and does not spend medical supplies on the body.
 
-A watch is 8 hours. Within a department, person `n` (counting from 0) has offset `(n mod 3) * 480` minutes, so three watches cover the day. A department of three or more has someone on shift at minutes 0, 480, and 960.
+A watch is 8 hours. Within a department, crew member `n` (counting from 0) has offset `(n mod 3) * 480` minutes, so three watches cover the day. A department of three or more has someone on shift at minutes 0, 480, and 960. Passengers have no station. During Florida night nobody is on duty: every living person goes to their assigned cabin and sleeps there, unless health, thirst, or hunger pulls them away first.
 
 Health below 0.55 sends a living person to the nearest clinic. Otherwise thirst above 0.7 sends them to the nearest water store. Otherwise hunger above 0.7 sends them to the nearest mess, restaurant, or galley that holds at least one 0.45 kg meal, or to the nearest mess when no portion is on board. Nearest is door-graph distance, and a tie keeps the lower room id. Otherwise, on shift, they walk to their assigned station. Off shift, fatigue above 0.6 sends them to a head, and a person already in a head goes to their berth. When hunger and fatigue are both at most 0.6 and companionship is above 0.6, they go to a mess or restaurant that already holds another living person. If every mess and restaurant is empty, they go to an empty one. Otherwise they go to a mess or restaurant.
 
@@ -110,7 +110,7 @@ Fishing adds 8 kg per living on-shift fisher per day into the cold store, and on
 
 Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put while the hotel refrigeration load is fully served. If that load is short, cold stores spoil at the same 2 percent.
 
-The opening endowment is meant to last weeks: 2000 kg flour, 2000 kg vegetables, 600 kg fish, 120 kg bread, 80 kg meals, 30 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by crew × 0.6. Water days are litres divided by crew × 3.
+The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 3.
 
 ## Power, water, and waste
 
@@ -167,8 +167,8 @@ The server applies migrations on startup when the database user can create table
 
 `/ws` and `GET /api/world` use the same JSON shapes (`type` tag, snake_case):
 
-- `snapshot` — rooms and polygons, plus crew, stocks, totals, power, and the clock. Sent once on connect.
-- `delta` — clock, crew, stocks, totals, and power. Sent when a minute step commits.
+- `snapshot` — rooms and polygons, plus crew, stocks, totals, power, and the Florida clock. Sent once on connect.
+- `delta` — Florida clock, crew, stocks, totals, and power. Sent when a minute step commits.
 - `unavailable` — persistence is missing or failed. No world is attached.
 - `command_rejected` — the answer to a client `command`.
 

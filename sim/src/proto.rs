@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::command::{authorize, Command, Role, ViewOnly};
+use crate::florida::format_unix_florida;
 use crate::kinds::{Activity, Good, RoomKind};
 use crate::world::{PowerReport, World};
 
@@ -103,7 +104,7 @@ impl World {
         WorldSnapshot {
             available: true,
             tick_unix: self.last_tick_unix,
-            clock_utc: format_unix_utc(self.last_tick_unix),
+            clock_utc: format_unix_florida(self.last_tick_unix),
             decks: self
                 .decks
                 .iter()
@@ -133,7 +134,7 @@ impl World {
     pub fn delta(&self) -> WorldDelta {
         WorldDelta {
             tick_unix: self.last_tick_unix,
-            clock_utc: format_unix_utc(self.last_tick_unix),
+            clock_utc: format_unix_florida(self.last_tick_unix),
             crew: self.crew_views(),
             stocks: self.stock_views(),
             totals: self.totals(),

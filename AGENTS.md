@@ -199,7 +199,7 @@ Call the app ready only after `fly secrets list -a timehelm` shows `DATABASE_URL
 2. In Cursor: **View → Simple Browser** (or Cmd/Ctrl+Shift+P → "Simple Browser: Show").
 3. Enter `http://localhost:8080/` in the Simple Browser address bar.
 
-The ship game loads WASM; first load may take a few seconds. W, A, S, and D pan, Q and E orbit, R and F pitch, C and V raise and lower the camera, T flashes a red beacon at the target for 2 seconds, Page Up and Page Down change decks without moving the camera, K opens the keymap, H opens the help page, and G opens goto. The HUD clock is the simulation clock in UTC.
+The ship game loads WASM; first load may take a few seconds. W, A, S, and D pan, Q and E orbit, R and F pitch, C and V raise and lower the camera, T flashes a red beacon at the target for 2 seconds, Page Up and Page Down change decks without moving the camera, K opens the keymap, H opens the help page, and G opens goto. The HUD clock is the simulation clock in Florida time (`America/New_York`, including daylight saving).
 
 ### Cursor / cargo proxy error
 

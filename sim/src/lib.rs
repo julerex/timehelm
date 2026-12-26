@@ -7,6 +7,7 @@
 mod command;
 mod cores;
 mod fittings;
+mod florida;
 mod geom;
 mod hull;
 mod kinds;
@@ -20,6 +21,12 @@ mod zones;
 pub use command::{authorize, Command, Role, ViewOnly};
 pub use cores::{escalator_deck, Footprint, ESCALATOR, FWD_LAST_DECK};
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
+pub use florida::{
+    florida_daylight, florida_minute_of_day, florida_offset_seconds, florida_sun_azimuth_deg,
+    florida_sun_elevation_deg, format_unix_florida, is_florida_night, is_night_minute,
+    unix_at_florida_minute, CREW_COUNT, NIGHT_END_MIN, NIGHT_START_MIN, POPULATION,
+    SLEEPERS_PER_BERTH,
+};
 pub use geom::{polygon_area, polygon_centroid, segment_crosses_span, shared_edge_span, EdgeSpan};
 pub use hull::{
     beam_for_deck, deck_hull, deck_hull_polygon, deck_hull_polygon_upper, hull_for_deck,
@@ -39,8 +46,8 @@ pub use proto::{
 pub use recipes::{recipe, Recipe, RecipeId, ENVIRONMENTAL_SINK, ENVIRONMENTAL_SOURCE};
 pub use support::{EngineSet, SupportPlant, LNG_ENDOWMENT_KG};
 pub use world::{
-    allocate_power, CrewMember, Crop, Deck, Door, DoorClass, Job, MemoryStore, PowerReport, Room,
-    Station, Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,
+    allocate_power, on_shift, CrewMember, Crop, Deck, Door, DoorClass, Job, MemoryStore,
+    PowerReport, Room, Station, Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,
 };
 pub use zones::{
     on_zone_cut, zone_of, zones, Zone, BULKHEAD_DECK, LONGITUDINAL_CUT_M, TRANSVERSE_CUTS_M,
