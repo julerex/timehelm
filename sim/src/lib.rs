@@ -13,6 +13,7 @@ mod kinds;
 mod layout;
 mod proto;
 mod recipes;
+mod support;
 mod world;
 mod zones;
 
@@ -36,6 +37,7 @@ pub use proto::{
     ServerMessage, StockView, WorldDelta, WorldSnapshot,
 };
 pub use recipes::{recipe, Recipe, RecipeId, ENVIRONMENTAL_SINK, ENVIRONMENTAL_SOURCE};
+pub use support::{EngineSet, SupportPlant, LNG_ENDOWMENT_KG};
 pub use world::{
     allocate_power, CrewMember, Crop, Deck, Door, DoorClass, Job, MemoryStore, PowerReport, Room,
     Station, Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,
