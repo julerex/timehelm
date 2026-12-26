@@ -2,7 +2,7 @@
 
 The world is a `sim::World`. The server loads it from PostgreSQL, advances it, and saves it. The Bevy app only renders snapshots.
 
-Time is 1:1 with the wall clock. `World::step` covers 60 seconds. On boot the server calls `catch_up_to` for every missed minute since `last_tick_unix`. The step is deterministic: fixed crew order, no unseeded random numbers, so a day of catch-up matches a day of live steps.
+Time is 1:1 with the wall clock. The civil clock is Florida time (`America/New_York`), including daylight saving: Eastern Standard Time (UTC−5) or Eastern Daylight Time (UTC−4). `World::step` covers 60 seconds. Minute of day, watches, spoilage at local midnight, and night all use that Florida minute. Night is 22:00 inclusive to 06:00 exclusive. On boot the server calls `catch_up_to` for every missed minute since `last_tick_unix`. The step is deterministic: fixed crew order, no unseeded random numbers, so a day of catch-up matches a day of live steps.
 
 ## Hull and decks
 
@@ -48,7 +48,7 @@ The public plans and the sim disagree where a rectangle, one room kind, or an ad
 
 ## Crew
 
-Eighty named people are seeded from a stored seed. They share 4-berth cabins. Departments and counts:
+Ten thousand people are seeded from a stored seed: the original 80 named crew, then passengers `Passenger 0080` through `Passenger 9999`. The Icon cabin plan still has 2,724 berths, so up to four people share a cabin. That is enough beds for everyone to sleep at Florida night. A saved world whose roster is not 10,000 people is generated again from the stored seed. Departments and counts for the 80 crew:
 
 | Department | People |
 | --- | --- |
@@ -70,7 +70,7 @@ Eighty named people are seeded from a stored seed. They share 4-berth cabins. De
 
 Health at or below 0 is death. The body stays in the crew list, in the room and at the coordinates where they fell. A dead person does not eat, drink, walk, or fish, and does not staff a station or a room. The clinic does not raise that health and does not spend medical supplies on the body.
 
-A watch is 8 hours. Within a department, person `n` (counting from 0) has offset `(n mod 3) * 480` minutes, so three watches cover the day. A department of three or more has someone on shift at minutes 0, 480, and 960.
+A watch is 8 hours. Within a department, crew member `n` (counting from 0) has offset `(n mod 3) * 480` minutes, so three watches cover the day. A department of three or more has someone on shift at minutes 0, 480, and 960. Passengers have no station. During Florida night nobody is on duty: every living person goes to their assigned cabin and sleeps there, unless health, thirst, or hunger pulls them away first.
 
 Health below 0.55 sends a living person to the nearest clinic. Otherwise thirst above 0.7 sends them to the nearest water store. Otherwise hunger above 0.7 sends them to the nearest mess, restaurant, or galley that holds at least one 0.45 kg meal, or to the nearest mess when no portion is on board. Nearest is door-graph distance, and a tie keeps the lower room id. Otherwise, on shift, they walk to their assigned station. Off shift, fatigue above 0.6 sends them to a head, and a person already in a head goes to their berth. When hunger and fatigue are both at most 0.6 and companionship is above 0.6, they go to a mess or restaurant that already holds another living person. If every mess and restaurant is empty, they go to an empty one. Otherwise they go to a mess or restaurant.
 
@@ -85,6 +85,8 @@ Quantities are kilograms. Litres of water are treated as kilograms. Environmenta
 Recipes are fixed data in `sim::recipes`. A job consumes its inputs when it starts. Elapsed time increases only while a living on-shift assignee is in the station room and the station receives power. An empty room pauses the job and keeps the elapsed time it already has. One living on-shift assignee whose skill matches the recipe adds 60 seconds times the power fraction. A living on-shift assignee whose skill does not match adds half of that. Fatigue of 1 halves that person's share, and health below 0.55 halves it again. `CookMeal` and `BakeBread` set those people to cooking. Every other staffed recipe sets them to working.
 
 Skill matches the recipe as follows. `BakeBread` matches Baking. `CookMeal` matches Cooking. `Desalinate`, `RecycleMetal`, and `CompostNutrients` match Engineering. `SpinCloth` and `SewGarment` match Sewing. `SawPlanks` and `RepairTools` match Carpentry. `ForgeFitting` matches Metalwork. `WashClothes` matches General.
+
+The published bakery, galley, and compost batches stay 1.40 kg of bread, 0.55 kg of meal, and 0.55 kg of nutrients. Those three recipes multiply inputs, outputs, and energy by the food-plant scale, the same way desalination keeps its published batch and multiplies the plant.
 
 One batch:
 
@@ -104,13 +106,13 @@ One batch:
 
 Output is added to the station room. Cook meal output, the meal and the compost, is added to the first mess.
 
-Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. A crop that cannot get its full irrigation leaves the remaining water and does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance.
+Hydroponics is not a job. Each crop room advances `1/1440` of a day per minute, times the power fraction and the HVAC fraction, and only while a living hydroponics crew member is in the room on shift. Irrigation takes 3 L per m² per day from ship water while the crop is staffed and powered. A crop that cannot get its full irrigation leaves the remaining water and does not advance that minute. The cycle is 28 days. Harvest is 0.12 kg of vegetables per m², plus compost equal to 25% of that yield, and it consumes 0.01 kg of nutrients per m². If nutrients are short, the crop waits at day 28. Light and air remain inflows, so crop mass is not a closed balance. The published harvest stays 0.12 kg per m². The ship multiplies that harvest, the matching nutrient use, and the compost by the food-plant scale so daytime crops help feed 10,000 people. Harvested vegetables go to the cold store, the same place fishing lands its catch, so a diner can eat them after bread is gone. Compost stays in the crop room.
 
-Fishing adds 8 kg per living on-shift fisher per day into the cold store, and only while that person is in the fishing room. Fatigue of 1 halves that fisher's share. A dead fisher adds nothing. That catch is a renewable inflow.
+Fishing adds 8 kg per living on-shift fisher per day into the cold store, and only while that person is in the fishing room. Fatigue of 1 halves that fisher's share. A dead fisher adds nothing. That catch is a renewable inflow. The published catch stays 8 kg. The ship multiplies it by the same food-plant scale.
 
 Once a day, at minute 0, 0.2% of stored garments become scrap. At that same minute, meals, bread, fish, and vegetables stored outside a cold store lose 2 percent. Cold-store quantities stay put while the hotel refrigeration load is fully served. If that load is short, cold stores spoil at the same 2 percent.
 
-The opening endowment is meant to last weeks: 2000 kg flour, 2000 kg vegetables, 600 kg fish, 120 kg bread, 80 kg meals, 30 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by crew × 0.6. Water days are litres divided by crew × 3.
+The opening endowment is meant to last weeks and is scaled from the old 80-person stores by 10,000/80 for food, water, and medicine: 250 000 kg flour, 250 000 kg vegetables, 75 000 kg fish, 15 000 kg bread, 10 000 kg meals split across the messes, 3 750 000 L water, 614 000 kg LNG, 2500 kg timber, 900 kg metal, plus smaller stocks of salt, yeast, fibre, cloth, garments, planks, tools, scrap, medical supplies, nutrients, and compost. Timber, metal, and LNG are finite. Food and water can be renewed by the galley, hydroponics, fishing, and desalination. The food-plant scale is set so staffed daytime hydroponics and fishing replace people × 0.8 kg of fish or vegetables after bread is gone, with a quarter extra. That 0.8 kg is four 0.20 kg bites, each relieving 0.25 hunger. Watch hours count only minutes outside Florida night, so the four fishers contribute 18 hours. Food days are edible kilograms (meals, bread, vegetables, and fish) divided by people × 0.6. Water days are litres divided by people × 253, the 250 L hotel draw plus the 3 L drinking allowance.
 
 ## Power, water, and waste
 
@@ -127,11 +129,13 @@ The main plant is six dual-fuel sets in the engine rooms: three at 16 030 kW and
 7. Desalination
 8. Hydroponics (0.0008 kWh per m² per minute, about 48 W/m²)
 
-Hotel water use is 250 L per living person per day, drawn after drinking. Ninety percent of that draw becomes wastewater in the treatment room. Laundry wastewater is collected there too. A staffed, powered plant treats 80 L per minute and discharges the treated water. Fresh water made in a desalination room is pumped to the first water store at up to 2 000 L per minute while the hotel pumps have power. People still drink only from a water store.
+Hotel water use is 250 L per living person per day, drawn after drinking. Ninety percent of that draw becomes wastewater in the treatment room. Laundry wastewater is collected there too. A staffed, powered plant treats 80 L per minute, times the water-plant scale, and discharges the treated water. Fresh water made in a desalination room is pumped to the first water store at up to 2 000 L per minute, times that same scale, while the hotel pumps have power. People still drink only from a water store.
 
-These hotel loads use the living crew on this world. Main musters 80 people. A later change to 10 000 people aboard would raise HVAC, hotel power, water, and sewage without changing the machinery.
+The published desalination batch stays 1 000 L seawater to 450 L fresh water in 30 minutes, at 3.5 kWh per m³. One desalination room has to replace hotel water for 10,000 people during the 16-hour Florida day, because the watch sleeps from 22:00 to 06:00. The plant therefore multiplies each batch, its energy, the transfer rate, and the treatment rate by that scale, with a quarter extra so walks to the plant do not drain the store.
 
-A set, the switchgear, or the HVAC plant can trip on a deterministic hash of the seed and the minute, about once in two weeks per item. A tripped engine stays down until an on-shift engineering crew member stands in that engine room for 30 minutes. Switchgear recovers when an engineering watch is in an electrical room. HVAC recovers when an engineering watch is in machinery or switchgear.
+These hotel loads use the living people on this world. Ten thousand people aboard raise HVAC, hotel power, water, and sewage.
+
+A set, the switchgear, or the HVAC plant can trip on a deterministic hash of the seed and the minute, about once in two weeks per item. A tripped engine stays down until an engineering crew member who is on duty stands in that engine room for 30 minutes. On duty means a station, a watch, and a Florida minute outside night. Switchgear recovers when an on-duty engineering watch is in an electrical room. HVAC recovers when an on-duty engineering watch is in machinery or switchgear. Night leaves those repairs stopped.
 
 A job asks for `energy_kwh * 60 / duration` only when it is already running, or when a living on-shift assignee is in the room and its inputs are in stock. Progress equals 60 seconds times the fraction of requested power it received, times the staff rate in Goods and recipes. Hydroponic lights therefore drop before the clinic, HVAC, and the galley.
 
@@ -167,8 +171,8 @@ The server applies migrations on startup when the database user can create table
 
 `/ws` and `GET /api/world` use the same JSON shapes (`type` tag, snake_case):
 
-- `snapshot` — rooms and polygons, plus crew, stocks, totals, power, and the clock. Sent once on connect.
-- `delta` — clock, crew, stocks, totals, and power. Sent when a minute step commits.
+- `snapshot` — rooms and polygons, plus crew, stocks, totals, power, and the Florida clock. Sent once on connect.
+- `delta` — Florida clock, crew, stocks, totals, and power. Sent when a minute step commits.
 - `unavailable` — persistence is missing or failed. No world is attached.
 - `command_rejected` — the answer to a client `command`.
 

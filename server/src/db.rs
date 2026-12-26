@@ -813,7 +813,7 @@ pub async fn bootstrap_world(pool: &PgPool) -> anyhow::Result<World> {
     migrate(pool).await?;
     let now = chrono::Utc::now().timestamp();
     let mut world = if let Some(world) = load_world(pool).await? {
-        if saved_layout_matches(&world) {
+        if saved_layout_matches(&world) && world.crew.len() == sim::POPULATION {
             world
         } else {
             tracing::warn!(

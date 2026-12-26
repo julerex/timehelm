@@ -10,7 +10,7 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use sim::{DECK_HEIGHT_M, PARK_X0, PARK_X1, PARK_Y0, PARK_Y1};
 
-use crate::sky::sky_rgba;
+use crate::sky::sky_rgba_lit;
 
 const GLASS_SHADER: &str = concat!(
     "embedded://",
@@ -76,10 +76,10 @@ impl Plugin for GlassPlugin {
 #[derive(Resource, Clone)]
 pub struct SharedGlassMaterial(pub Handle<GlassMaterial>);
 
-pub fn glass_material() -> GlassMaterial {
+pub fn glass_material(daylight: f32) -> GlassMaterial {
     GlassMaterial {
-        horizon: linear_sky(0.0),
-        zenith: linear_sky(1.0),
+        horizon: linear_sky(0.0, daylight),
+        zenith: linear_sky(1.0, daylight),
         eye: Vec4::ZERO,
         clip: Vec4::new(glass_cut_z(8), 0.0, 0.0, 0.0),
     }
@@ -187,8 +187,8 @@ fn on_park_boundary(point: Vec2) -> bool {
     (on_x && inside_y) || (on_y && inside_x)
 }
 
-fn linear_sky(elevation: f32) -> Vec4 {
-    let [red, green, blue, alpha] = sky_rgba(elevation);
+pub fn linear_sky(elevation: f32, daylight: f32) -> Vec4 {
+    let [red, green, blue, alpha] = sky_rgba_lit(elevation, daylight);
     Vec4::new(
         srgb_channel_to_linear(red),
         srgb_channel_to_linear(green),

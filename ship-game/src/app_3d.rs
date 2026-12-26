@@ -8,8 +8,8 @@
 //! Interaction actions are registered and left unbound.
 
 use crate::balcony_glass::{
-    balcony_glass_mesh, glass_cut_z, glass_material, sync_glass, GlassMaterial, GlassPlugin,
-    SharedGlassMaterial,
+    balcony_glass_mesh, glass_cut_z, glass_material, linear_sky, sync_glass, GlassMaterial,
+    GlassPlugin, SharedGlassMaterial,
 };
 use crate::cabin_marks::{
     bulkhead_mesh, corridor_runner_mesh, deck_fitting_mesh, door_frame_mesh, door_leaf_mesh,
@@ -28,7 +28,7 @@ use crate::sea::{
 };
 use crate::shader_embed::ShipShaderEmbedPlugin;
 use crate::shared::{asset_plugin, primary_window};
-use crate::sky::{sky_cubemap_image, sky_fog, skybox_brightness};
+use crate::sky::{sky_cubemap_image_lit, sky_fog_lit, skybox_brightness};
 use crate::sun_shadow::shadow_field;
 use crate::venue_props::{lifeboat_mesh, venue_mesh, LIFEBOAT_DECK};
 use crate::viewer_net::{drain_inbox, start_inbox, LiveWorld};
@@ -44,10 +44,12 @@ use bevy::render::render_resource::AsBindGroup;
 use bevy::shader::ShaderRef;
 use leafwing_input_manager::prelude::*;
 use sim::{
-    contents_label, deck_hull, format_unix_utc, point_in_polygon, segment_crosses_span, CrewView,
-    EdgeSpan, RoomKind, RoomView, WorldSnapshot, DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES,
+    contents_label, deck_hull, florida_daylight, florida_sun_azimuth_deg,
+    florida_sun_elevation_deg, format_unix_florida, point_in_polygon, segment_crosses_span,
+    CrewView, EdgeSpan, RoomKind, RoomView, WorldSnapshot, DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES,
     SHIP_BEAM_M, SHIP_LENGTH_M,
 };
+use std::collections::{HashMap, HashSet};
 
 /// Keyboard pan (metres per second). Slowed from 520 so a hold stays steerable across the hull.
 const CAMERA_PAN_SPEED_M_S: f32 = 100.0;
@@ -253,6 +255,24 @@ struct CrewBody {
     deck: u8,
 }
 
+#[derive(Resource, Clone, Copy)]
+struct FloridaSky {
+    unix: i64,
+    daylight: f32,
+}
+
+impl FloridaSky {
+    fn from_unix(unix: i64) -> Self {
+        Self {
+            unix,
+            daylight: florida_daylight(unix),
+        }
+    }
+}
+
+#[derive(Resource, Clone)]
+struct SkyImage(Handle<Image>);
+
 #[derive(Component)]
 struct DoorLeaf {
     deck: u8,
@@ -403,6 +423,7 @@ pub fn run_app_3d() {
             scale: 1.0,
         })
         .insert_resource(ShipSpawned(false))
+        .insert_resource(FloridaSky::from_unix(wall_unix()))
         .insert_resource(ClearColor(Color::srgb(0.55, 0.72, 0.84)))
         .add_systems(Startup, setup)
         .add_systems(
@@ -410,6 +431,7 @@ pub fn run_app_3d() {
             (
                 drain_inbox,
                 spawn_ship_once,
+                sync_visible_crew,
                 sync_crew,
                 animate_crew,
                 animate_doors,
@@ -443,6 +465,7 @@ pub fn run_app_3d() {
                 .after(spawn_ship_once)
                 .after(deck_and_keymap),
         )
+        .add_systems(Update, sync_florida_cycle)
         .run();
 }
 
@@ -468,9 +491,11 @@ fn setup(
     deck: Res<CurrentDeck>,
 ) {
     let deck_pattern = images.add(procedural_deck_plan_texture_image());
-    let sky = images.add(sky_cubemap_image());
-    let sun_rotation = sun_light_rotation();
-    let sun = sun_uniform(sun_rotation);
+    let sky_state = FloridaSky::from_unix(wall_unix());
+    let sky = images.add(sky_cubemap_image_lit(sky_state.daylight));
+    commands.insert_resource(SkyImage(sky.clone()));
+    let sun_rotation = live_sun_rotation(wall_unix());
+    let sun = sun_uniform(sun_rotation, sky_state.daylight);
     let shadows = shadow_field(sun.truncate());
     let shadow_grid = images.add(shadows.image);
     commands.insert_resource(ShadowSun(sun.truncate()));
@@ -480,7 +505,7 @@ fn setup(
         eye: eye_uniform(Vec3::ZERO),
         lamps: [Vec4::ZERO; LAMP_LIMIT],
         beacon: Vec4::ZERO,
-        fog: sky_fog(),
+        fog: sky_fog_lit(sky_state.daylight),
         plan_size: deck_plan_size(SHIP_LENGTH_M, SHIP_BEAM_M),
         shadow_domain: shadows.domain,
         shadow_grid,
@@ -525,12 +550,12 @@ fn setup(
 
     commands.insert_resource(GlobalAmbientLight {
         color: Color::WHITE,
-        brightness: 280.0,
+        brightness: 80.0 + 200.0 * sky_state.daylight,
         affects_lightmapped_meshes: true,
     });
     commands.spawn((
         DirectionalLight {
-            illuminance: 14000.0,
+            illuminance: 400.0 + 13600.0 * sky_state.daylight,
             ..default()
         },
         Transform::from_rotation(sun_rotation),
@@ -705,8 +730,7 @@ fn spawn_ship_once(
     clip: Option<Res<SharedClipMaterial>>,
     live: Res<LiveWorld>,
     mut spawned: ResMut<ShipSpawned>,
-    asset_server: Res<AssetServer>,
-    time: Res<Time>,
+    sky: Res<FloridaSky>,
 ) {
     if spawned.0 || !live.is_changed() {
         return;
@@ -718,10 +742,10 @@ fn spawn_ship_once(
         return;
     };
     let sea = sea_materials.add(SeaMaterial {
-        sun: sun_uniform(sun_light_rotation()),
+        sun: sun_uniform(live_sun_rotation(sky.unix), sky.daylight),
         eye: Vec4::new(0.0, 0.0, 0.0, SUN_SPECULAR_GAIN),
         time: Vec4::ZERO,
-        fog: sky_fog(),
+        fog: sky_fog_lit(sky.daylight),
     });
     commands.insert_resource(SharedSeaMaterial(sea.clone()));
     for deck in 0..DECK_COUNT {
@@ -850,9 +874,47 @@ fn spawn_ship_once(
     }
     commands.insert_resource(CabinLamps(lamp_uniform(&snapshot.rooms)));
     spawn_sea(&mut commands, &mut meshes, &sea, &clip.0);
-    spawn_balconies(&mut commands, &mut meshes, &mut glass_materials);
+    spawn_balconies(
+        &mut commands,
+        &mut meshes,
+        &mut glass_materials,
+        sky.daylight,
+    );
+    spawned.0 = true;
+}
+
+fn sync_visible_crew(
+    mut commands: Commands,
+    live: Res<LiveWorld>,
+    deck: Res<CurrentDeck>,
+    spawned: Res<ShipSpawned>,
+    asset_server: Res<AssetServer>,
+    time: Res<Time>,
+    bodies: Query<(Entity, &CrewBody)>,
+) {
+    if !spawned.0 {
+        return;
+    }
+    let Some(snapshot) = live.snapshot.as_ref() else {
+        return;
+    };
+    let mut present = HashSet::new();
+    for (entity, body) in &bodies {
+        if body.deck as usize != deck.0 {
+            commands.entity(entity).despawn();
+        } else {
+            present.insert(body.id);
+        }
+    }
     let now = time.elapsed_secs();
-    for crew in &snapshot.crew {
+    for crew in snapshot
+        .crew
+        .iter()
+        .filter(|crew| crew.deck as usize == deck.0)
+    {
+        if present.contains(&crew.id) {
+            continue;
+        }
         let pos = crew_pos(crew);
         let model = CREW_MODELS[crew.id as usize % CREW_MODELS.len()];
         commands.spawn((
@@ -868,7 +930,6 @@ fn spawn_ship_once(
             Name::new(crew.name.clone()),
         ));
     }
-    spawned.0 = true;
 }
 
 fn spawn_sea(
@@ -900,6 +961,7 @@ fn spawn_balconies(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     glass_materials: &mut Assets<GlassMaterial>,
+    daylight: f32,
 ) {
     let mut decks = Vec::new();
     for deck in 5u8..=14 {
@@ -911,7 +973,7 @@ fn spawn_balconies(
     let Some(mesh) = balcony_glass_mesh(&decks) else {
         return;
     };
-    let handle = glass_materials.add(glass_material());
+    let handle = glass_materials.add(glass_material(daylight));
     commands.insert_resource(SharedGlassMaterial(handle.clone()));
     commands.spawn((
         Mesh3d(meshes.add(mesh)),
@@ -931,8 +993,9 @@ fn sync_crew(time: Res<Time>, live: Res<LiveWorld>, mut crew: Query<&mut CrewBod
         return;
     };
     let now = time.elapsed_secs();
+    let by_id: HashMap<u32, &CrewView> = snapshot.crew.iter().map(|crew| (crew.id, crew)).collect();
     for mut body in &mut crew {
-        let Some(view) = snapshot.crew.iter().find(|crew| crew.id == body.id) else {
+        let Some(view) = by_id.get(&body.id).copied() else {
             continue;
         };
         let next = crew_pos(view);
@@ -1391,6 +1454,7 @@ fn sync_clip(
     mut images: ResMut<Assets<Image>>,
     lights: Query<&Transform, With<DirectionalLight>>,
     cameras: Query<&Transform, With<GameCamera3d>>,
+    live: Res<LiveWorld>,
 ) {
     let cut = cut_z(deck.0);
     if let Some(glass) = &glass {
@@ -1407,7 +1471,7 @@ fn sync_clip(
     let mut clip_data = material.clip_data;
     clip_data.x = cut;
     let sun = if let Ok(light) = lights.single() {
-        sun_uniform(light.rotation)
+        sun_uniform(light.rotation, florida_daylight(florida_unix(&live)))
     } else {
         material.sun
     };
@@ -1441,7 +1505,7 @@ fn sync_clip(
     material.eye = eye;
     material.lamps = lamps;
     material.beacon = beacon;
-    material.fog = sky_fog();
+    material.fog = sky_fog_lit(florida_daylight(florida_unix(&live)));
     material.plan_size = deck_plan_size(SHIP_LENGTH_M, SHIP_BEAM_M);
     if let Some(rebuilt) = rebuilt {
         let handle = material.shadow_grid.clone();
@@ -1457,14 +1521,96 @@ fn sun_light_rotation() -> Quat {
     Quat::from_euler(EulerRot::XYZ, -0.9, 0.4, 0.0)
 }
 
+fn live_sun_rotation(unix: i64) -> Quat {
+    let elevation_deg = florida_sun_elevation_deg(unix);
+    // Below the horizon the directional light would shine up through the hull.
+    // Keep a dim sky light from above instead.
+    let elevation = if elevation_deg > 0.0 {
+        elevation_deg
+    } else {
+        40.0
+    }
+    .to_radians();
+    let azimuth = florida_sun_azimuth_deg(unix).to_radians();
+    let to_sun = Vec3::new(
+        elevation.cos() * azimuth.sin(),
+        elevation.cos() * azimuth.cos(),
+        elevation.sin(),
+    )
+    .normalize_or_zero();
+    if to_sun.length_squared() < 1e-6 {
+        return sun_light_rotation();
+    }
+    Transform::IDENTITY.looking_to(-to_sun, Vec3::Z).rotation
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the Florida cycle updates sky, sun, glass, and sea together"
+)]
+fn sync_florida_cycle(
+    mut sky: ResMut<FloridaSky>,
+    sky_image: Option<Res<SkyImage>>,
+    mut images: ResMut<Assets<Image>>,
+    mut ambient: ResMut<GlobalAmbientLight>,
+    mut clear: ResMut<ClearColor>,
+    mut lights: Query<(&mut DirectionalLight, &mut Transform)>,
+    glass: Option<Res<SharedGlassMaterial>>,
+    mut glass_materials: ResMut<Assets<GlassMaterial>>,
+    sea: Option<Res<SharedSeaMaterial>>,
+    mut sea_materials: ResMut<Assets<SeaMaterial>>,
+    live: Res<LiveWorld>,
+) {
+    let unix = florida_unix(&live);
+    let next = FloridaSky::from_unix(unix);
+    let changed = (next.daylight - sky.daylight).abs() > 0.01 || next.unix / 60 != sky.unix / 60;
+    *sky = next;
+    if !changed {
+        return;
+    }
+    ambient.brightness = 80.0 + 200.0 * next.daylight;
+    let night = 1.0 - next.daylight;
+    clear.0 = Color::srgb(
+        0.55 * next.daylight + 0.03 * night,
+        0.72 * next.daylight + 0.04 * night,
+        0.84 * next.daylight + 0.10 * night,
+    );
+    if let Ok((mut light, mut transform)) = lights.single_mut() {
+        light.illuminance = 400.0 + 13600.0 * next.daylight;
+        transform.rotation = live_sun_rotation(unix);
+    }
+    if let Some(sky_image) = sky_image {
+        if let Some(image) = images.get_mut(&sky_image.0) {
+            *image = sky_cubemap_image_lit(next.daylight);
+        }
+    }
+    if let Some(glass) = glass {
+        if let Some(material) = glass_materials.get_mut(&glass.0) {
+            material.horizon = linear_sky(0.0, next.daylight);
+            material.zenith = linear_sky(1.0, next.daylight);
+        }
+    }
+    if let Some(sea) = sea {
+        if let Some(material) = sea_materials.get_mut(&sea.0) {
+            material.fog = sky_fog_lit(next.daylight);
+            material.sun.w = SUN_DIFFUSE_GAIN * next.daylight;
+        }
+    }
+}
+
 /// Directional lights emit along local -Z. Daylight comes from local +Z.
 fn to_sun_direction(rotation: Quat) -> Vec3 {
     Transform::from_rotation(rotation).back().as_vec3()
 }
 
-fn sun_uniform(rotation: Quat) -> Vec4 {
+fn sun_uniform(rotation: Quat, daylight: f32) -> Vec4 {
     let to_sun = to_sun_direction(rotation);
-    Vec4::new(to_sun.x, to_sun.y, to_sun.z, SUN_DIFFUSE_GAIN)
+    Vec4::new(
+        to_sun.x,
+        to_sun.y,
+        to_sun.z,
+        SUN_DIFFUSE_GAIN * daylight.clamp(0.0, 1.0),
+    )
 }
 
 fn eye_uniform(position: Vec3) -> Vec4 {
@@ -1502,7 +1648,7 @@ fn hover_room(
 
 fn status_line(live: &LiveWorld, deck: usize, plan: bool) -> String {
     let deck_name = DECK_NAMES.get(deck).copied().unwrap_or("Deck");
-    let clock = wall_utc();
+    let clock = florida_clock(live);
     let view = if plan { "plan" } else { "orbit" };
     if let Some(reason) = live.unavailable.as_ref() {
         return format!("{clock}  ·  world unavailable  ·  {reason}");
@@ -1519,7 +1665,7 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool) -> String {
     };
     let totals = &snapshot.totals;
     format!(
-        "{clock}  ·  {deck_name}  ·  {view}  ·  {} crew  ·  food {:.0} d  ·  water {:.0} d  ·  power {:.2}/{:.2} kWh/min  ·  P plan  ·  H help  ·  G goto",
+        "{clock}  ·  {deck_name}  ·  {view}  ·  {} aboard  ·  food {:.0} d  ·  water {:.0} d  ·  power {:.2}/{:.2} kWh/min  ·  P plan  ·  H help  ·  G goto",
         totals.crew,
         totals.food_days,
         totals.water_days,
@@ -2177,8 +2323,15 @@ fn sync_deck_layers(deck: Res<CurrentDeck>, mut parts: Query<(&DeckPart, &mut Vi
     }
 }
 
-fn wall_utc() -> String {
-    format_unix_utc(wall_unix())
+fn florida_unix(live: &LiveWorld) -> i64 {
+    live.snapshot
+        .as_ref()
+        .map(|snapshot| snapshot.tick_unix)
+        .unwrap_or_else(wall_unix)
+}
+
+fn florida_clock(live: &LiveWorld) -> String {
+    format_unix_florida(florida_unix(live))
 }
 
 fn wall_unix() -> i64 {
@@ -2778,9 +2931,31 @@ mod tests {
             to_sun.xy().length() > 0.65,
             "port and starboard bulkheads should shade differently, got {to_sun:?}"
         );
-        let packed = sun_uniform(rotation);
+        let packed = sun_uniform(rotation, 1.0);
         assert_eq!(packed.truncate(), to_sun);
         assert!((packed.w - super::SUN_DIFFUSE_GAIN).abs() < 1e-6);
+        let night = sun_uniform(rotation, 0.0);
+        assert!(night.w.abs() < 1e-6);
+    }
+
+    #[test]
+    fn florida_night_lights_the_ship_from_above() {
+        let night = sim::unix_at_florida_minute(2026, 12, 26, 23 * 60).expect("23:00");
+        assert!(sim::florida_sun_elevation_deg(night) < 0.0);
+        let to_sun = to_sun_direction(live_sun_rotation(night));
+        assert!(
+            to_sun.z > 0.45,
+            "night light should come from the sky, got {to_sun:?}"
+        );
+        assert!(florida_daylight(night).abs() < 1e-6);
+    }
+
+    #[test]
+    fn balcony_glass_starts_on_the_current_florida_sky() {
+        let night = crate::balcony_glass::glass_material(0.0);
+        let noon = crate::balcony_glass::glass_material(1.0);
+        assert_ne!(night.horizon, noon.horizon);
+        assert_ne!(night.zenith, noon.zenith);
     }
 
     #[test]
