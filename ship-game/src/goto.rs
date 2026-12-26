@@ -163,8 +163,18 @@ fn rank_query(location: &GotoLocation, needle: &str) -> Option<u8> {
     let label = location.label.to_lowercase();
     tokens
         .iter()
-        .all(|token| label.contains(token))
+        .all(|token| label_has_token(&label, token))
         .then_some(4)
+}
+
+fn label_has_token(label: &str, token: &str) -> bool {
+    label.split(|ch: char| !ch.is_alphanumeric()).any(|word| {
+        if token.chars().all(|ch| ch.is_ascii_digit()) {
+            word == token
+        } else {
+            word.starts_with(token)
+        }
+    })
 }
 
 fn rank_match(label: &str, needle: &str) -> Option<u8> {
@@ -328,5 +338,12 @@ mod tests {
         assert!(narrowed
             .iter()
             .all(|location| location.label.to_lowercase().contains("deck 12")));
+
+        let deck_two = suggest_locations(&locations, "aft stair deck 2");
+        assert!(deck_two
+            .iter()
+            .any(|location| { location.name == "Aft stair" && location.deck == 2 }));
+        assert!(!deck_two.iter().any(|location| location.deck == 12));
+        assert!(!deck_two.iter().any(|location| location.deck == 20));
     }
 }
