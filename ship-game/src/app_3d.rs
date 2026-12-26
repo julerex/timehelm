@@ -857,7 +857,7 @@ fn spawn_ship_once(
         let model = CREW_MODELS[crew.id as usize % CREW_MODELS.len()];
         commands.spawn((
             SceneRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(model))),
-            Transform::from_translation(pos).with_scale(Vec3::splat(CREW_SCALE)),
+            crew_stand_transform(pos, pos, pos),
             CrewBody {
                 id: crew.id,
                 from: pos,
@@ -1011,12 +1011,7 @@ fn animate_crew(
     let now = time.elapsed_secs();
     for (body, mut transform, mut visibility) in &mut crew {
         let pos = sample_crew(body, now);
-        let flat = Vec3::new(body.to.x - body.from.x, body.to.y - body.from.y, 0.0);
-        transform.translation = pos;
-        if flat.length_squared() > 0.05 {
-            transform.look_to(flat.normalize(), Vec3::Z);
-        }
-        transform.scale = Vec3::splat(CREW_SCALE);
+        *transform = crew_stand_transform(pos, body.from, body.to);
         let next = deck_visibility(
             DeckPart {
                 deck: body.deck,
@@ -2126,6 +2121,23 @@ fn crew_pos(crew: &CrewView) -> Vec3 {
     )
 }
 
+/// Kenney figures are Y-up. The ship is Z-up, so idle crew need the same stand
+/// as walking crew: local Y toward world Z.
+fn crew_facing(from: Vec3, to: Vec3) -> Vec3 {
+    let flat = Vec3::new(to.x - from.x, to.y - from.y, 0.0);
+    if flat.length_squared() > 0.05 {
+        flat.normalize()
+    } else {
+        Vec3::X
+    }
+}
+
+fn crew_stand_transform(pos: Vec3, from: Vec3, to: Vec3) -> Transform {
+    Transform::from_translation(pos)
+        .with_scale(Vec3::splat(CREW_SCALE))
+        .looking_to(crew_facing(from, to), Vec3::Z)
+}
+
 fn sample_crew(body: &CrewBody, now: f32) -> Vec3 {
     let t = ((now - body.started) / 60.0).clamp(0.0, 1.0);
     body.from.lerp(body.to, t)
@@ -2793,6 +2805,14 @@ mod tests {
         assert!(lid_top < next_floor);
         assert!(lid_top < floor_top + SHELL_TOP_M);
         assert!(center > floor_top);
+    }
+
+    #[test]
+    fn idle_crew_stand_with_local_y_toward_world_z() {
+        let idle = crew_stand_transform(Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        assert!(idle.up().z > 0.99);
+        let walking = crew_stand_transform(Vec3::ZERO, Vec3::ZERO, Vec3::new(4.0, 0.0, 0.0));
+        assert!(walking.up().z > 0.99);
     }
 
     #[test]

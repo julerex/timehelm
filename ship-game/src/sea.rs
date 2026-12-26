@@ -319,7 +319,7 @@ pub fn split_pool_mesh(mesh: &Mesh) -> (Option<Mesh>, Option<Mesh>) {
     };
     let mut clip = SplitAccum::new(positions.len());
     let mut pool = SplitAccum::new(positions.len());
-    for triangle in indices.chunks_exact(3) {
+    for triangle in indices.as_chunks::<3>().0 {
         let corners = [
             triangle[0] as usize,
             triangle[1] as usize,
