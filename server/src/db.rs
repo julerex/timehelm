@@ -8,8 +8,8 @@ use sim::{
     Activity, CrewMember, Crop, Deck, Department, Door, DoorClass, Good, Job, PowerReport,
     RecipeId, Room, Skill, Station, Stock, World,
 };
-use sqlx::{postgres::PgPoolOptions, PgPool};
-use std::time::Duration;
+use sqlx::{postgres::PgPoolOptions, PgPool, Postgres, Transaction};
+use std::time::{Duration, Instant};
 
 pub async fn create_pool(database_url: &str) -> anyhow::Result<PgPool> {
     let pool = PgPoolOptions::new()
@@ -208,7 +208,14 @@ pub async fn load_world(pool: &PgPool) -> anyhow::Result<Option<World>> {
 
 pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     let stored = encode_world(world);
+    let started = Instant::now();
     let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '10s'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SET LOCAL statement_timeout = '30s'")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM jobs").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM stocks").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM crops").execute(&mut *tx).await?;
@@ -220,98 +227,14 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     sqlx::query("DELETE FROM rooms").execute(&mut *tx).await?;
     sqlx::query("DELETE FROM decks").execute(&mut *tx).await?;
 
-    for deck in &stored.decks {
-        sqlx::query("INSERT INTO decks (index, name) VALUES ($1, $2)")
-            .bind(deck.index)
-            .bind(&deck.name)
-            .execute(&mut *tx)
-            .await?;
-    }
-    for room in &stored.rooms {
-        sqlx::query(
-            "INSERT INTO rooms (id, deck, kind, name, polygon) VALUES ($1, $2, $3, $4, $5::jsonb)",
-        )
-        .bind(room.id)
-        .bind(room.deck)
-        .bind(&room.kind)
-        .bind(&room.name)
-        .bind(&room.polygon)
-        .execute(&mut *tx)
-        .await?;
-    }
-    for door in &stored.doors {
-        sqlx::query("INSERT INTO doors (id, from_room, to_room, class) VALUES ($1, $2, $3, $4)")
-            .bind(door.id)
-            .bind(door.from_room)
-            .bind(door.to_room)
-            .bind(&door.class)
-            .execute(&mut *tx)
-            .await?;
-    }
-    for station in &stored.stations {
-        sqlx::query("INSERT INTO stations (id, room_id, recipe) VALUES ($1, $2, $3)")
-            .bind(station.id)
-            .bind(station.room_id)
-            .bind(&station.recipe)
-            .execute(&mut *tx)
-            .await?;
-    }
-    for member in &stored.crew {
-        sqlx::query(
-            "INSERT INTO crew (
-                id, name, department, skill, room_id, x, y, deck, hunger, thirst, fatigue, health,
-                activity, berth_id, station_id, watch_offset_min, companionship
-             ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17
-             )",
-        )
-        .bind(member.id)
-        .bind(&member.name)
-        .bind(&member.department)
-        .bind(&member.skill)
-        .bind(member.room_id)
-        .bind(member.x)
-        .bind(member.y)
-        .bind(member.deck)
-        .bind(member.hunger)
-        .bind(member.thirst)
-        .bind(member.fatigue)
-        .bind(member.health)
-        .bind(&member.activity)
-        .bind(member.berth_id)
-        .bind(member.station_id)
-        .bind(member.watch_offset_min)
-        .bind(member.companionship)
-        .execute(&mut *tx)
-        .await?;
-    }
-    for stock in &stored.stocks {
-        sqlx::query("INSERT INTO stocks (room_id, good, qty) VALUES ($1, $2, $3)")
-            .bind(stock.room_id)
-            .bind(&stock.good)
-            .bind(stock.qty)
-            .execute(&mut *tx)
-            .await?;
-    }
-    for job in &stored.jobs {
-        sqlx::query(
-            "INSERT INTO jobs (id, station_id, recipe, elapsed_seconds) VALUES ($1, $2, $3, $4)",
-        )
-        .bind(job.id)
-        .bind(job.station_id)
-        .bind(&job.recipe)
-        .bind(job.elapsed_seconds)
-        .execute(&mut *tx)
-        .await?;
-    }
-    for crop in &stored.crops {
-        sqlx::query("INSERT INTO crops (room_id, progress_days, area_m2) VALUES ($1, $2, $3)")
-            .bind(crop.room_id)
-            .bind(crop.progress_days)
-            .bind(crop.area_m2)
-            .execute(&mut *tx)
-            .await?;
-    }
+    insert_decks(&mut tx, &stored.decks).await?;
+    insert_rooms(&mut tx, &stored.rooms).await?;
+    insert_doors(&mut tx, &stored.doors).await?;
+    insert_stations(&mut tx, &stored.stations).await?;
+    insert_crew(&mut tx, &stored.crew).await?;
+    insert_stocks(&mut tx, &stored.stocks).await?;
+    insert_jobs(&mut tx, &stored.jobs).await?;
+    insert_crops(&mut tx, &stored.crops).await?;
     sqlx::query(
         "INSERT INTO world_meta (id, seed, last_tick_unix, solar_kw, next_job_id, power_json)
          VALUES (1, $1, $2, $3, $4, $5)
@@ -331,6 +254,216 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    tracing::info!(
+        "Saved the ship world in {} ms ({} rooms, {} doors)",
+        started.elapsed().as_millis(),
+        stored.rooms.len(),
+        stored.doors.len()
+    );
+    Ok(())
+}
+
+async fn insert_decks(tx: &mut Transaction<'_, Postgres>, decks: &[DeckRow]) -> anyhow::Result<()> {
+    if decks.is_empty() {
+        return Ok(());
+    }
+    let indexes: Vec<i16> = decks.iter().map(|deck| deck.index).collect();
+    let names: Vec<&str> = decks.iter().map(|deck| deck.name.as_str()).collect();
+    sqlx::query("INSERT INTO decks (index, name) SELECT * FROM UNNEST($1::smallint[], $2::text[])")
+        .bind(&indexes)
+        .bind(&names)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
+}
+
+async fn insert_rooms(tx: &mut Transaction<'_, Postgres>, rooms: &[RoomRow]) -> anyhow::Result<()> {
+    if rooms.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i32> = rooms.iter().map(|room| room.id).collect();
+    let decks: Vec<i16> = rooms.iter().map(|room| room.deck).collect();
+    let kinds: Vec<&str> = rooms.iter().map(|room| room.kind.as_str()).collect();
+    let names: Vec<&str> = rooms.iter().map(|room| room.name.as_str()).collect();
+    let polygons: Vec<&str> = rooms.iter().map(|room| room.polygon.as_str()).collect();
+    sqlx::query(
+        "INSERT INTO rooms (id, deck, kind, name, polygon)
+         SELECT id, deck, kind, name, polygon::jsonb
+         FROM UNNEST($1::int[], $2::smallint[], $3::text[], $4::text[], $5::text[])
+            AS t(id, deck, kind, name, polygon)",
+    )
+    .bind(&ids)
+    .bind(&decks)
+    .bind(&kinds)
+    .bind(&names)
+    .bind(&polygons)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_doors(tx: &mut Transaction<'_, Postgres>, doors: &[DoorRow]) -> anyhow::Result<()> {
+    if doors.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i32> = doors.iter().map(|door| door.id).collect();
+    let from_rooms: Vec<i32> = doors.iter().map(|door| door.from_room).collect();
+    let to_rooms: Vec<i32> = doors.iter().map(|door| door.to_room).collect();
+    let classes: Vec<&str> = doors.iter().map(|door| door.class.as_str()).collect();
+    sqlx::query(
+        "INSERT INTO doors (id, from_room, to_room, class)
+         SELECT * FROM UNNEST($1::int[], $2::int[], $3::int[], $4::text[])",
+    )
+    .bind(&ids)
+    .bind(&from_rooms)
+    .bind(&to_rooms)
+    .bind(&classes)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_stations(
+    tx: &mut Transaction<'_, Postgres>,
+    stations: &[StationRow],
+) -> anyhow::Result<()> {
+    if stations.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i32> = stations.iter().map(|station| station.id).collect();
+    let room_ids: Vec<i32> = stations.iter().map(|station| station.room_id).collect();
+    let recipes: Vec<Option<&str>> = stations
+        .iter()
+        .map(|station| station.recipe.as_deref())
+        .collect();
+    sqlx::query(
+        "INSERT INTO stations (id, room_id, recipe)
+         SELECT * FROM UNNEST($1::int[], $2::int[], $3::text[])",
+    )
+    .bind(&ids)
+    .bind(&room_ids)
+    .bind(&recipes)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_crew(tx: &mut Transaction<'_, Postgres>, crew: &[CrewRow]) -> anyhow::Result<()> {
+    if crew.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i32> = crew.iter().map(|member| member.id).collect();
+    let names: Vec<&str> = crew.iter().map(|member| member.name.as_str()).collect();
+    let departments: Vec<&str> = crew
+        .iter()
+        .map(|member| member.department.as_str())
+        .collect();
+    let skills: Vec<&str> = crew.iter().map(|member| member.skill.as_str()).collect();
+    let room_ids: Vec<i32> = crew.iter().map(|member| member.room_id).collect();
+    let xs: Vec<f64> = crew.iter().map(|member| member.x).collect();
+    let ys: Vec<f64> = crew.iter().map(|member| member.y).collect();
+    let decks: Vec<i16> = crew.iter().map(|member| member.deck).collect();
+    let hungers: Vec<f64> = crew.iter().map(|member| member.hunger).collect();
+    let thirsts: Vec<f64> = crew.iter().map(|member| member.thirst).collect();
+    let fatigues: Vec<f64> = crew.iter().map(|member| member.fatigue).collect();
+    let healths: Vec<f64> = crew.iter().map(|member| member.health).collect();
+    let activities: Vec<&str> = crew.iter().map(|member| member.activity.as_str()).collect();
+    let berth_ids: Vec<i32> = crew.iter().map(|member| member.berth_id).collect();
+    let station_ids: Vec<Option<i32>> = crew.iter().map(|member| member.station_id).collect();
+    let watch_offsets: Vec<i32> = crew.iter().map(|member| member.watch_offset_min).collect();
+    let companionships: Vec<f64> = crew.iter().map(|member| member.companionship).collect();
+    sqlx::query(
+        "INSERT INTO crew (
+            id, name, department, skill, room_id, x, y, deck, hunger, thirst, fatigue, health,
+            activity, berth_id, station_id, watch_offset_min, companionship
+         )
+         SELECT * FROM UNNEST(
+            $1::int[], $2::text[], $3::text[], $4::text[], $5::int[], $6::float8[], $7::float8[],
+            $8::smallint[], $9::float8[], $10::float8[], $11::float8[], $12::float8[], $13::text[],
+            $14::int[], $15::int[], $16::int[], $17::float8[]
+         )",
+    )
+    .bind(&ids)
+    .bind(&names)
+    .bind(&departments)
+    .bind(&skills)
+    .bind(&room_ids)
+    .bind(&xs)
+    .bind(&ys)
+    .bind(&decks)
+    .bind(&hungers)
+    .bind(&thirsts)
+    .bind(&fatigues)
+    .bind(&healths)
+    .bind(&activities)
+    .bind(&berth_ids)
+    .bind(&station_ids)
+    .bind(&watch_offsets)
+    .bind(&companionships)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_stocks(
+    tx: &mut Transaction<'_, Postgres>,
+    stocks: &[StockRow],
+) -> anyhow::Result<()> {
+    if stocks.is_empty() {
+        return Ok(());
+    }
+    let room_ids: Vec<i32> = stocks.iter().map(|stock| stock.room_id).collect();
+    let goods: Vec<&str> = stocks.iter().map(|stock| stock.good.as_str()).collect();
+    let qtys: Vec<f64> = stocks.iter().map(|stock| stock.qty).collect();
+    sqlx::query(
+        "INSERT INTO stocks (room_id, good, qty)
+         SELECT * FROM UNNEST($1::int[], $2::text[], $3::float8[])",
+    )
+    .bind(&room_ids)
+    .bind(&goods)
+    .bind(&qtys)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_jobs(tx: &mut Transaction<'_, Postgres>, jobs: &[JobRow]) -> anyhow::Result<()> {
+    if jobs.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<i32> = jobs.iter().map(|job| job.id).collect();
+    let station_ids: Vec<i32> = jobs.iter().map(|job| job.station_id).collect();
+    let recipes: Vec<&str> = jobs.iter().map(|job| job.recipe.as_str()).collect();
+    let elapsed: Vec<f64> = jobs.iter().map(|job| job.elapsed_seconds).collect();
+    sqlx::query(
+        "INSERT INTO jobs (id, station_id, recipe, elapsed_seconds)
+         SELECT * FROM UNNEST($1::int[], $2::int[], $3::text[], $4::float8[])",
+    )
+    .bind(&ids)
+    .bind(&station_ids)
+    .bind(&recipes)
+    .bind(&elapsed)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_crops(tx: &mut Transaction<'_, Postgres>, crops: &[CropRow]) -> anyhow::Result<()> {
+    if crops.is_empty() {
+        return Ok(());
+    }
+    let room_ids: Vec<i32> = crops.iter().map(|crop| crop.room_id).collect();
+    let progress: Vec<f64> = crops.iter().map(|crop| crop.progress_days).collect();
+    let areas: Vec<f64> = crops.iter().map(|crop| crop.area_m2).collect();
+    sqlx::query(
+        "INSERT INTO crops (room_id, progress_days, area_m2)
+         SELECT * FROM UNNEST($1::int[], $2::float8[], $3::float8[])",
+    )
+    .bind(&room_ids)
+    .bind(&progress)
+    .bind(&areas)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -856,5 +989,36 @@ mod tests {
         let mut memory = MemoryStore::default();
         memory.save(&loaded);
         assert_eq!(memory.load().as_ref(), Some(&loaded));
+    }
+
+    #[tokio::test]
+    async fn batched_save_round_trips_a_generated_world() {
+        dotenv::dotenv().ok();
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let pool = create_pool(&database_url).await.expect("pool");
+        migrate(&pool).await.expect("migrate");
+        let mut world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
+        world.step();
+        let started = Instant::now();
+        save_world(&pool, &world).await.expect("save");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "save_world took {:?}",
+            started.elapsed()
+        );
+        let mut loaded = load_world(&pool).await.expect("load").expect("saved world");
+        loaded.stocks.sort_by(|left, right| {
+            left.room_id
+                .cmp(&right.room_id)
+                .then(enum_str(&left.good).cmp(&enum_str(&right.good)))
+        });
+        world.stocks.sort_by(|left, right| {
+            left.room_id
+                .cmp(&right.room_id)
+                .then(enum_str(&left.good).cmp(&enum_str(&right.good)))
+        });
+        assert_eq!(loaded, world);
     }
 }
