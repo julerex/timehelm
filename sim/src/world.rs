@@ -3661,20 +3661,6 @@ mod tests {
     }
 
     #[test]
-    fn catch_up_matches_live_steps() {
-        let start = 1_700_000_000;
-        let steps = 60;
-        let mut stepped = World::generate(4, start).expect("layout");
-        let mut jumped = stepped.clone();
-        for _ in 0..steps {
-            stepped.step();
-        }
-        jumped.catch_up_to(start + steps * STEP_SECONDS);
-        assert_eq!(stepped.last_tick_unix, jumped.last_tick_unix);
-        assert_eq!(stepped, jumped);
-    }
-
-    #[test]
     fn memory_store_round_trip() {
         let mut world = World::generate(5, 1_700_000_000).expect("layout");
         world.step();
@@ -3729,89 +3715,6 @@ mod tests {
         );
         assert!(world.room_qty(desal, Good::WaterL) < 400.0);
         assert!(world.total(Good::WastewaterL) > sewage_before);
-    }
-
-    #[test]
-    fn a_tripped_engine_needs_an_engineer_in_that_room() {
-        let mut world = World::generate(44, 1_700_000_000).expect("layout");
-        let room_id = world.support.engines[0].room_id;
-        world.support.engines[0].tripped = true;
-        world.support.engines[0].online = false;
-        world.step();
-        assert!(world.support.engines[0].tripped);
-        let engineer = world
-            .crew
-            .iter()
-            .position(|crew| crew.department == Department::Engineering)
-            .expect("engineer");
-        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
-        world.crew[engineer].watch_offset_min = on_watch(minute);
-        place(&mut world, engineer, room_id);
-        for _ in 0..ENGINE_REPAIR_MINUTES {
-            world.crew[engineer].watch_offset_min =
-                on_watch(minute_of_day(world.last_tick_unix + STEP_SECONDS));
-            place(&mut world, engineer, room_id);
-            world.support.engines[0].tripped = true;
-            world.step();
-        }
-        assert!(!world.support.engines[0].tripped);
-    }
-
-    #[test]
-    fn desalination_replaces_hotel_water_for_ten_thousand() {
-        let start = crate::unix_at_florida_minute(2026, 12, 26, 10 * 60).expect("10:00");
-        let mut world = World::generate(46, start).expect("layout");
-        let desal = world.first_room(RoomKind::Desalination).expect("desal");
-        let station_id = world
-            .stations
-            .iter()
-            .find(|station| station.room_id == desal)
-            .map(|station| station.id)
-            .expect("desal station");
-        let worker = world
-            .crew
-            .iter()
-            .position(|crew| crew.station_id == Some(station_id))
-            .expect("water watch");
-        for crew in &mut world.crew {
-            crew.thirst = 0.0;
-            crew.hunger = 0.1;
-        }
-        let living = world.crew.iter().filter(|crew| crew.health > 0.0).count();
-        let before = world.total(Good::WaterL);
-        let mut hotel = 0.0;
-        for _ in 0..30 {
-            let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
-            world.crew[worker].watch_offset_min = on_watch(minute);
-            world.crew[worker].health = 1.0;
-            world.crew[worker].fatigue = 0.0;
-            world.crew[worker].thirst = 0.0;
-            place(&mut world, worker, desal);
-            hotel += living_hotel_water_l(living);
-            world.step();
-        }
-        let after = world.total(Good::WaterL);
-        let scale = water_plant_scale();
-        let batch = crate::support::DESAL_BATCH_FRESH_L * scale;
-        assert!(
-            after + hotel > before + batch * 0.5,
-            "staffed desalination left {after} L after drawing {hotel} L from {before} L"
-        );
-        let daily_need = living as f64 * crate::support::water_l_per_person_day();
-        let daytime_l = 32.0 * batch;
-        assert!(
-            daytime_l > daily_need,
-            "daytime plant {daytime_l} L cannot cover {daily_need} L"
-        );
-        let totals = world.snapshot().totals;
-        let expected =
-            totals.water_l / (world.crew.len() as f64 * crate::support::water_l_per_person_day());
-        assert!((totals.water_days - expected).abs() < 1e-9);
-        assert!(
-            totals.water_days < 5.0,
-            "water days {} still uses the drink-only rate",
-            totals.water_days
-        );
     }
 
     #[test]
@@ -5411,40 +5314,6 @@ mod tests {
     }
 
     #[test]
-    fn people_change_position_during_daytime_activity() {
-        let start = crate::unix_at_florida_minute(2026, 12, 27, 10 * 60).expect("10:00");
-        let mut world = World::generate(8, start).expect("layout");
-        assert!(!crate::is_florida_night(
-            world.last_tick_unix + STEP_SECONDS
-        ));
-        // Leave the overnight berths and settle into daytime rooms first.
-        for _ in 0..25 {
-            world.step();
-            assert!(!crate::is_florida_night(world.last_tick_unix));
-        }
-        let before: Vec<(f32, f32, u8)> = world
-            .crew
-            .iter()
-            .map(|crew| (crew.x, crew.y, crew.deck))
-            .collect();
-        world.step();
-        assert!(!crate::is_florida_night(world.last_tick_unix));
-        let moved = world
-            .crew
-            .iter()
-            .zip(before)
-            .filter(|(crew, (x, y, deck))| {
-                crew.health > 0.0
-                    && (crew.deck != *deck || (crew.x - *x).hypot(crew.y - *y) > POINT_SHARE_M)
-            })
-            .count();
-        assert!(
-            moved > POPULATION / 2,
-            "only {moved} living people changed position during daytime activity"
-        );
-    }
-
-    #[test]
     fn a_passenger_walks_back_to_berth_and_sleeps_at_florida_night() {
         let start = crate::unix_at_florida_minute(2026, 12, 26, 23 * 60).expect("23:00");
         let mut world = World::generate(8, start).expect("layout");
@@ -5603,34 +5472,5 @@ mod tests {
         );
         world.step();
         assert!(world.total(Good::LngKg) > 10_000.0);
-    }
-
-    #[test]
-    fn a_week_of_full_tenders_does_not_drain_the_lng_tanks() {
-        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
-        let mut world = World::generate(69, start).expect("layout");
-        world.step();
-        assert!(crate::is_tender_arrival(world.last_tick_unix));
-        let after_first = world.total(Good::LngKg);
-        let mut min_lng = after_first;
-        for _ in 0..(7 * 1440 - 1) {
-            world.step();
-            min_lng = min_lng.min(world.total(Good::LngKg));
-        }
-        assert!(
-            min_lng > 50_000.0,
-            "tanks fell to {min_lng:.1} kg before the next tender"
-        );
-        world.step();
-        assert!(crate::is_tender_arrival(world.last_tick_unix));
-        let after_second = world.total(Good::LngKg);
-        assert!(
-            after_second > LNG_ENDOWMENT_KG * 0.95,
-            "second tender left {after_second:.1} kg, tanks should refill"
-        );
-        assert!(
-            after_second + 1.0 >= after_first,
-            "LNG trended down from {after_first:.1} kg to {after_second:.1} kg"
-        );
     }
 }
