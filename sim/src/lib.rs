@@ -50,7 +50,7 @@ pub use proto::{
     ServerMessage, StockView, WorldDelta, WorldSnapshot,
 };
 pub use recipes::{recipe, Recipe, RecipeId, ENVIRONMENTAL_SINK, ENVIRONMENTAL_SOURCE};
-pub use support::{EngineSet, SupportPlant, LNG_ENDOWMENT_KG};
+pub use support::{EngineSet, SupportPlant, HYDRO_CYCLE_DAYS, LNG_ENDOWMENT_KG};
 pub use world::{
     allocate_power, on_shift, CrewMember, Crop, Deck, Door, DoorClass, Job, MemoryStore,
     PowerReport, Room, Station, Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,

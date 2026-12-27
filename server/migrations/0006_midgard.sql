@@ -369,7 +369,22 @@ RETURNS TRIGGER AS $$
 DECLARE
     debit NUMERIC(20, 6);
     credit NUMERIC(20, 6);
+    seen TEXT;
 BEGIN
+    -- Deferred row triggers fire once per line. Check each journal once, after
+    -- every line in the transaction is already written.
+    seen := COALESCE(current_setting('midgard.balanced_journals', true), '');
+    IF position(',' || NEW.journal_id::text || ',' IN ',' || seen || ',') > 0 THEN
+        RETURN NEW;
+    END IF;
+    PERFORM set_config(
+        'midgard.balanced_journals',
+        CASE
+            WHEN seen = '' THEN NEW.journal_id::text
+            ELSE seen || ',' || NEW.journal_id::text
+        END,
+        true
+    );
     SELECT COALESCE(SUM(debit_mj), 0), COALESCE(SUM(credit_mj), 0)
       INTO debit, credit
       FROM midgard.journal_line
@@ -435,6 +450,12 @@ RETURNS TRIGGER AS $$
 DECLARE
     total NUMERIC(20, 6);
 BEGIN
+    -- Opening books insert one zero balance per account. Check the ship once
+    -- per transaction, after those rows and any journal lines are in place.
+    IF current_setting('midgard.mutual_credit_checked', true) = '1' THEN
+        RETURN NEW;
+    END IF;
+    PERFORM set_config('midgard.mutual_credit_checked', '1', true);
     SELECT COALESCE(SUM(b.balance_mj), 0) INTO total
       FROM midgard.account_balance b
       JOIN midgard.account a ON a.id = b.account_id

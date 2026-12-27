@@ -3,7 +3,7 @@
 use anyhow::Context;
 use serde::Serialize;
 use serde_json::Value;
-use sim::{Department, World};
+use sim::{Department, World, HYDRO_CYCLE_DAYS};
 use sqlx::{PgPool, Postgres, Transaction};
 
 const CREW_CREDIT_LIMIT_MJ: &str = "500";
@@ -19,7 +19,7 @@ pub async fn ensure_seeded(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     let seeded: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
         .fetch_optional(pool)
         .await
-        .context("read midgard.party; apply server/migrations/0005_midgard.sql as schema_admin if the schema is missing")?;
+        .context("read midgard.party; apply server/migrations/0006_midgard.sql as schema_admin if the schema is missing")?;
     if seeded.is_some_and(|(count,)| count > 0) {
         return Ok(());
     }
@@ -219,11 +219,12 @@ async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow
         .await?;
         sqlx::query(
             "INSERT INTO midgard.crop_cycle (room_id, started_at_unix, progress_days, status)
-             VALUES ($1, $2, $3, 'growing')",
+             VALUES ($1, $2, $3, $4)",
         )
         .bind(crop.room_id as i32)
         .bind(world.last_tick_unix)
         .bind(crop.progress_days)
+        .bind(crop_cycle_status(crop.progress_days))
         .execute(&mut **tx)
         .await?;
     }
@@ -540,6 +541,14 @@ fn departments() -> [Department; 15] {
     ]
 }
 
+fn crop_cycle_status(progress_days: f64) -> &'static str {
+    if progress_days + 1e-12 >= HYDRO_CYCLE_DAYS {
+        "waiting_nutrients"
+    } else {
+        "growing"
+    }
+}
+
 fn enum_str<T: Serialize>(value: &T) -> String {
     match serde_json::to_value(value).expect("enum") {
         Value::String(text) => text,
@@ -560,6 +569,13 @@ mod tests {
         assert!(departments().contains(&Department::Relief));
     }
 
+    #[test]
+    fn crop_cycle_status_marks_a_finished_plot_waiting() {
+        assert_eq!(crop_cycle_status(0.0), "growing");
+        assert_eq!(crop_cycle_status(HYDRO_CYCLE_DAYS - 0.01), "growing");
+        assert_eq!(crop_cycle_status(HYDRO_CYCLE_DAYS), "waiting_nutrients");
+    }
+
     #[tokio::test]
     async fn seeded_books_open_zero_sum_mutual_credit() {
         dotenv::dotenv().ok();
@@ -568,6 +584,12 @@ mod tests {
         };
         let pool = create_pool(&database_url).await.expect("pool");
         migrate(&pool).await.expect("migrate");
+        let parties_before: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+            .fetch_one(&pool)
+            .await
+            .expect("party count before");
+
+        let mut tx = pool.begin().await.expect("begin");
         sqlx::query(
             "TRUNCATE midgard.timesheet, midgard.production_line, midgard.production_order,
                       midgard.harvest, midgard.field_input, midgard.crop_cycle, midgard.plot,
@@ -578,14 +600,22 @@ mod tests {
                       midgard.account, midgard.relationship, midgard.party
              RESTART IDENTITY CASCADE",
         )
-        .execute(&pool)
+        .execute(&mut *tx)
         .await
         .expect("clear midgard books");
-        let world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
-        ensure_seeded(&pool, &world).await.expect("seed");
+        let mut world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
+        let waiting_room = world.crops.first().map(|crop| crop.room_id as i32);
+        if let Some(crop) = world.crops.first_mut() {
+            crop.progress_days = HYDRO_CYCLE_DAYS;
+        }
+        seed_books(&mut tx, &world).await.expect("seed");
+        sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
+            .execute(&mut *tx)
+            .await
+            .expect("constraints");
 
         let parties: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
-            .fetch_one(&pool)
+            .fetch_one(&mut *tx)
             .await
             .expect("party count");
         assert_eq!(parties.0, 1 + 15 + world.crew.len() as i64);
@@ -596,16 +626,34 @@ mod tests {
              JOIN midgard.account a ON a.id = b.account_id
              WHERE a.class = 'mutual_credit'",
         )
-        .fetch_one(&pool)
+        .fetch_one(&mut *tx)
         .await
         .expect("mutual credit sum");
         assert!(credit.0);
 
         let unit: (String, String) =
             sqlx::query_as("SELECT unit, usd_cents_per_mj::text FROM midgard.books WHERE id = 1")
-                .fetch_one(&pool)
+                .fetch_one(&mut *tx)
                 .await
                 .expect("books");
         assert_eq!(unit, ("MJ".to_string(), "4.000000".to_string()));
+
+        if let Some(room_id) = waiting_room {
+            let status: (String,) =
+                sqlx::query_as("SELECT status FROM midgard.crop_cycle WHERE room_id = $1")
+                    .bind(room_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .expect("crop status");
+            assert_eq!(status.0, "waiting_nutrients");
+        }
+
+        tx.rollback().await.expect("rollback");
+
+        let parties_after: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+            .fetch_one(&pool)
+            .await
+            .expect("party count after");
+        assert_eq!(parties_after, parties_before);
     }
 }
