@@ -210,25 +210,15 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     let stored = encode_world(world);
     let started = Instant::now();
     let mut tx = pool.begin().await?;
-    sqlx::query("DELETE FROM jobs").execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM stocks").execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM crops").execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM crew").execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM stations")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM doors").execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM rooms").execute(&mut *tx).await?;
-    sqlx::query("DELETE FROM decks").execute(&mut *tx).await?;
-
-    insert_decks(&mut tx, &stored.decks).await?;
-    insert_rooms(&mut tx, &stored.rooms).await?;
-    insert_doors(&mut tx, &stored.doors).await?;
-    insert_stations(&mut tx, &stored.stations).await?;
-    insert_crew(&mut tx, &stored.crew).await?;
-    insert_stocks(&mut tx, &stored.stocks).await?;
-    insert_jobs(&mut tx, &stored.jobs).await?;
-    insert_crops(&mut tx, &stored.crops).await?;
+    upsert_decks(&mut tx, &stored.decks).await?;
+    upsert_rooms(&mut tx, &stored.rooms).await?;
+    upsert_stations(&mut tx, &stored.stations).await?;
+    upsert_doors(&mut tx, &stored.doors).await?;
+    upsert_crew(&mut tx, &stored.crew).await?;
+    upsert_stocks(&mut tx, &stored.stocks).await?;
+    upsert_jobs(&mut tx, &stored.jobs).await?;
+    upsert_crops(&mut tx, &stored.crops).await?;
+    prune_missing_rows(&mut tx, &stored).await?;
     sqlx::query(
         "INSERT INTO world_meta (id, seed, last_tick_unix, solar_kw, next_job_id, power_json, support_json, economy_json)
          VALUES (1, $1, $2, $3, $4, $5, $6, $7)
@@ -240,7 +230,11 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
             power_json = EXCLUDED.power_json,
             support_json = EXCLUDED.support_json,
             economy_json = EXCLUDED.economy_json,
-            updated_at = NOW()",
+            updated_at = NOW()
+         WHERE (world_meta.seed, world_meta.last_tick_unix, world_meta.solar_kw, world_meta.next_job_id,
+                world_meta.power_json, world_meta.support_json, world_meta.economy_json)
+           IS DISTINCT FROM (EXCLUDED.seed, EXCLUDED.last_tick_unix, EXCLUDED.solar_kw, EXCLUDED.next_job_id,
+                EXCLUDED.power_json, EXCLUDED.support_json, EXCLUDED.economy_json)",
     )
     .bind(stored.meta.seed)
     .bind(stored.meta.last_tick_unix)
@@ -261,21 +255,92 @@ pub async fn save_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn insert_decks(tx: &mut Transaction<'_, Postgres>, decks: &[DeckRow]) -> anyhow::Result<()> {
-    if decks.is_empty() {
-        return Ok(());
-    }
-    let indexes: Vec<i16> = decks.iter().map(|deck| deck.index).collect();
-    let names: Vec<&str> = decks.iter().map(|deck| deck.name.as_str()).collect();
-    sqlx::query("INSERT INTO decks (index, name) SELECT * FROM UNNEST($1::smallint[], $2::text[])")
-        .bind(&indexes)
-        .bind(&names)
+async fn prune_missing_rows(
+    tx: &mut Transaction<'_, Postgres>,
+    stored: &StoredWorld,
+) -> anyhow::Result<()> {
+    let job_ids: Vec<i32> = stored.jobs.iter().map(|job| job.id).collect();
+    sqlx::query("DELETE FROM jobs WHERE NOT (id = ANY($1::int[]))")
+        .bind(&job_ids)
+        .execute(&mut **tx)
+        .await?;
+
+    let stock_rooms: Vec<i32> = stored.stocks.iter().map(|stock| stock.room_id).collect();
+    let stock_goods: Vec<&str> = stored
+        .stocks
+        .iter()
+        .map(|stock| stock.good.as_str())
+        .collect();
+    sqlx::query(
+        "DELETE FROM stocks
+         WHERE NOT EXISTS (
+            SELECT 1 FROM UNNEST($1::int[], $2::text[]) AS t(room_id, good)
+            WHERE stocks.room_id = t.room_id AND stocks.good = t.good
+         )",
+    )
+    .bind(&stock_rooms)
+    .bind(&stock_goods)
+    .execute(&mut **tx)
+    .await?;
+
+    let crop_rooms: Vec<i32> = stored.crops.iter().map(|crop| crop.room_id).collect();
+    sqlx::query("DELETE FROM crops WHERE NOT (room_id = ANY($1::int[]))")
+        .bind(&crop_rooms)
+        .execute(&mut **tx)
+        .await?;
+
+    let crew_ids: Vec<i32> = stored.crew.iter().map(|member| member.id).collect();
+    sqlx::query("DELETE FROM crew WHERE NOT (id = ANY($1::int[]))")
+        .bind(&crew_ids)
+        .execute(&mut **tx)
+        .await?;
+
+    let door_ids: Vec<i32> = stored.doors.iter().map(|door| door.id).collect();
+    sqlx::query("DELETE FROM doors WHERE NOT (id = ANY($1::int[]))")
+        .bind(&door_ids)
+        .execute(&mut **tx)
+        .await?;
+
+    let station_ids: Vec<i32> = stored.stations.iter().map(|station| station.id).collect();
+    sqlx::query("DELETE FROM stations WHERE NOT (id = ANY($1::int[]))")
+        .bind(&station_ids)
+        .execute(&mut **tx)
+        .await?;
+
+    let room_ids: Vec<i32> = stored.rooms.iter().map(|room| room.id).collect();
+    sqlx::query("DELETE FROM rooms WHERE NOT (id = ANY($1::int[]))")
+        .bind(&room_ids)
+        .execute(&mut **tx)
+        .await?;
+
+    let deck_indexes: Vec<i16> = stored.decks.iter().map(|deck| deck.index).collect();
+    sqlx::query("DELETE FROM decks WHERE NOT (index = ANY($1::smallint[]))")
+        .bind(&deck_indexes)
         .execute(&mut **tx)
         .await?;
     Ok(())
 }
 
-async fn insert_rooms(tx: &mut Transaction<'_, Postgres>, rooms: &[RoomRow]) -> anyhow::Result<()> {
+async fn upsert_decks(tx: &mut Transaction<'_, Postgres>, decks: &[DeckRow]) -> anyhow::Result<()> {
+    if decks.is_empty() {
+        return Ok(());
+    }
+    let indexes: Vec<i16> = decks.iter().map(|deck| deck.index).collect();
+    let names: Vec<&str> = decks.iter().map(|deck| deck.name.as_str()).collect();
+    sqlx::query(
+        "INSERT INTO decks (index, name)
+         SELECT * FROM UNNEST($1::smallint[], $2::text[])
+         ON CONFLICT (index) DO UPDATE SET name = EXCLUDED.name
+         WHERE decks.name IS DISTINCT FROM EXCLUDED.name",
+    )
+    .bind(&indexes)
+    .bind(&names)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn upsert_rooms(tx: &mut Transaction<'_, Postgres>, rooms: &[RoomRow]) -> anyhow::Result<()> {
     if rooms.is_empty() {
         return Ok(());
     }
@@ -288,7 +353,14 @@ async fn insert_rooms(tx: &mut Transaction<'_, Postgres>, rooms: &[RoomRow]) -> 
         "INSERT INTO rooms (id, deck, kind, name, polygon)
          SELECT id, deck, kind, name, polygon::jsonb
          FROM UNNEST($1::int[], $2::smallint[], $3::text[], $4::text[], $5::text[])
-            AS t(id, deck, kind, name, polygon)",
+            AS t(id, deck, kind, name, polygon)
+         ON CONFLICT (id) DO UPDATE SET
+            deck = EXCLUDED.deck,
+            kind = EXCLUDED.kind,
+            name = EXCLUDED.name,
+            polygon = EXCLUDED.polygon
+         WHERE (rooms.deck, rooms.kind, rooms.name, rooms.polygon)
+           IS DISTINCT FROM (EXCLUDED.deck, EXCLUDED.kind, EXCLUDED.name, EXCLUDED.polygon)",
     )
     .bind(&ids)
     .bind(&decks)
@@ -300,7 +372,7 @@ async fn insert_rooms(tx: &mut Transaction<'_, Postgres>, rooms: &[RoomRow]) -> 
     Ok(())
 }
 
-async fn insert_doors(tx: &mut Transaction<'_, Postgres>, doors: &[DoorRow]) -> anyhow::Result<()> {
+async fn upsert_doors(tx: &mut Transaction<'_, Postgres>, doors: &[DoorRow]) -> anyhow::Result<()> {
     if doors.is_empty() {
         return Ok(());
     }
@@ -310,7 +382,13 @@ async fn insert_doors(tx: &mut Transaction<'_, Postgres>, doors: &[DoorRow]) -> 
     let classes: Vec<&str> = doors.iter().map(|door| door.class.as_str()).collect();
     sqlx::query(
         "INSERT INTO doors (id, from_room, to_room, class)
-         SELECT * FROM UNNEST($1::int[], $2::int[], $3::int[], $4::text[])",
+         SELECT * FROM UNNEST($1::int[], $2::int[], $3::int[], $4::text[])
+         ON CONFLICT (id) DO UPDATE SET
+            from_room = EXCLUDED.from_room,
+            to_room = EXCLUDED.to_room,
+            class = EXCLUDED.class
+         WHERE (doors.from_room, doors.to_room, doors.class)
+           IS DISTINCT FROM (EXCLUDED.from_room, EXCLUDED.to_room, EXCLUDED.class)",
     )
     .bind(&ids)
     .bind(&from_rooms)
@@ -321,7 +399,7 @@ async fn insert_doors(tx: &mut Transaction<'_, Postgres>, doors: &[DoorRow]) -> 
     Ok(())
 }
 
-async fn insert_stations(
+async fn upsert_stations(
     tx: &mut Transaction<'_, Postgres>,
     stations: &[StationRow],
 ) -> anyhow::Result<()> {
@@ -336,7 +414,12 @@ async fn insert_stations(
         .collect();
     sqlx::query(
         "INSERT INTO stations (id, room_id, recipe)
-         SELECT * FROM UNNEST($1::int[], $2::int[], $3::text[])",
+         SELECT * FROM UNNEST($1::int[], $2::int[], $3::text[])
+         ON CONFLICT (id) DO UPDATE SET
+            room_id = EXCLUDED.room_id,
+            recipe = EXCLUDED.recipe
+         WHERE (stations.room_id, stations.recipe)
+           IS DISTINCT FROM (EXCLUDED.room_id, EXCLUDED.recipe)",
     )
     .bind(&ids)
     .bind(&room_ids)
@@ -346,7 +429,7 @@ async fn insert_stations(
     Ok(())
 }
 
-async fn insert_crew(tx: &mut Transaction<'_, Postgres>, crew: &[CrewRow]) -> anyhow::Result<()> {
+async fn upsert_crew(tx: &mut Transaction<'_, Postgres>, crew: &[CrewRow]) -> anyhow::Result<()> {
     if crew.is_empty() {
         return Ok(());
     }
@@ -379,7 +462,31 @@ async fn insert_crew(tx: &mut Transaction<'_, Postgres>, crew: &[CrewRow]) -> an
             $1::int[], $2::text[], $3::text[], $4::text[], $5::int[], $6::float8[], $7::float8[],
             $8::smallint[], $9::float8[], $10::float8[], $11::float8[], $12::float8[], $13::text[],
             $14::int[], $15::int[], $16::int[], $17::float8[]
-         )",
+         )
+         ON CONFLICT (id) DO UPDATE SET
+            name = EXCLUDED.name,
+            department = EXCLUDED.department,
+            skill = EXCLUDED.skill,
+            room_id = EXCLUDED.room_id,
+            x = EXCLUDED.x,
+            y = EXCLUDED.y,
+            deck = EXCLUDED.deck,
+            hunger = EXCLUDED.hunger,
+            thirst = EXCLUDED.thirst,
+            fatigue = EXCLUDED.fatigue,
+            health = EXCLUDED.health,
+            activity = EXCLUDED.activity,
+            berth_id = EXCLUDED.berth_id,
+            station_id = EXCLUDED.station_id,
+            watch_offset_min = EXCLUDED.watch_offset_min,
+            companionship = EXCLUDED.companionship
+         WHERE (crew.name, crew.department, crew.skill, crew.room_id, crew.x, crew.y, crew.deck,
+                crew.hunger, crew.thirst, crew.fatigue, crew.health, crew.activity, crew.berth_id,
+                crew.station_id, crew.watch_offset_min, crew.companionship)
+           IS DISTINCT FROM (EXCLUDED.name, EXCLUDED.department, EXCLUDED.skill, EXCLUDED.room_id,
+                EXCLUDED.x, EXCLUDED.y, EXCLUDED.deck, EXCLUDED.hunger, EXCLUDED.thirst,
+                EXCLUDED.fatigue, EXCLUDED.health, EXCLUDED.activity, EXCLUDED.berth_id,
+                EXCLUDED.station_id, EXCLUDED.watch_offset_min, EXCLUDED.companionship)",
     )
     .bind(&ids)
     .bind(&names)
@@ -403,7 +510,7 @@ async fn insert_crew(tx: &mut Transaction<'_, Postgres>, crew: &[CrewRow]) -> an
     Ok(())
 }
 
-async fn insert_stocks(
+async fn upsert_stocks(
     tx: &mut Transaction<'_, Postgres>,
     stocks: &[StockRow],
 ) -> anyhow::Result<()> {
@@ -415,7 +522,9 @@ async fn insert_stocks(
     let qtys: Vec<f64> = stocks.iter().map(|stock| stock.qty).collect();
     sqlx::query(
         "INSERT INTO stocks (room_id, good, qty)
-         SELECT * FROM UNNEST($1::int[], $2::text[], $3::float8[])",
+         SELECT * FROM UNNEST($1::int[], $2::text[], $3::float8[])
+         ON CONFLICT (room_id, good) DO UPDATE SET qty = EXCLUDED.qty
+         WHERE stocks.qty IS DISTINCT FROM EXCLUDED.qty",
     )
     .bind(&room_ids)
     .bind(&goods)
@@ -425,7 +534,7 @@ async fn insert_stocks(
     Ok(())
 }
 
-async fn insert_jobs(tx: &mut Transaction<'_, Postgres>, jobs: &[JobRow]) -> anyhow::Result<()> {
+async fn upsert_jobs(tx: &mut Transaction<'_, Postgres>, jobs: &[JobRow]) -> anyhow::Result<()> {
     if jobs.is_empty() {
         return Ok(());
     }
@@ -435,7 +544,13 @@ async fn insert_jobs(tx: &mut Transaction<'_, Postgres>, jobs: &[JobRow]) -> any
     let elapsed: Vec<f64> = jobs.iter().map(|job| job.elapsed_seconds).collect();
     sqlx::query(
         "INSERT INTO jobs (id, station_id, recipe, elapsed_seconds)
-         SELECT * FROM UNNEST($1::int[], $2::int[], $3::text[], $4::float8[])",
+         SELECT * FROM UNNEST($1::int[], $2::int[], $3::text[], $4::float8[])
+         ON CONFLICT (id) DO UPDATE SET
+            station_id = EXCLUDED.station_id,
+            recipe = EXCLUDED.recipe,
+            elapsed_seconds = EXCLUDED.elapsed_seconds
+         WHERE (jobs.station_id, jobs.recipe, jobs.elapsed_seconds)
+           IS DISTINCT FROM (EXCLUDED.station_id, EXCLUDED.recipe, EXCLUDED.elapsed_seconds)",
     )
     .bind(&ids)
     .bind(&station_ids)
@@ -446,7 +561,7 @@ async fn insert_jobs(tx: &mut Transaction<'_, Postgres>, jobs: &[JobRow]) -> any
     Ok(())
 }
 
-async fn insert_crops(tx: &mut Transaction<'_, Postgres>, crops: &[CropRow]) -> anyhow::Result<()> {
+async fn upsert_crops(tx: &mut Transaction<'_, Postgres>, crops: &[CropRow]) -> anyhow::Result<()> {
     if crops.is_empty() {
         return Ok(());
     }
@@ -455,7 +570,12 @@ async fn insert_crops(tx: &mut Transaction<'_, Postgres>, crops: &[CropRow]) -> 
     let areas: Vec<f64> = crops.iter().map(|crop| crop.area_m2).collect();
     sqlx::query(
         "INSERT INTO crops (room_id, progress_days, area_m2)
-         SELECT * FROM UNNEST($1::int[], $2::float8[], $3::float8[])",
+         SELECT * FROM UNNEST($1::int[], $2::float8[], $3::float8[])
+         ON CONFLICT (room_id) DO UPDATE SET
+            progress_days = EXCLUDED.progress_days,
+            area_m2 = EXCLUDED.area_m2
+         WHERE (crops.progress_days, crops.area_m2)
+           IS DISTINCT FROM (EXCLUDED.progress_days, EXCLUDED.area_m2)",
     )
     .bind(&room_ids)
     .bind(&progress)
@@ -1010,12 +1130,15 @@ mod tests {
         assert_eq!(memory.load().as_ref(), Some(&loaded));
     }
 
+    static DB_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     #[tokio::test]
     async fn batched_save_round_trips_a_generated_world() {
         dotenv::dotenv().ok();
         let Ok(database_url) = std::env::var("DATABASE_URL") else {
             return;
         };
+        let _guard = DB_TEST_LOCK.lock().await;
         let pool = create_pool(&database_url).await.expect("pool");
         migrate(&pool).await.expect("migrate");
         let mut world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
@@ -1038,6 +1161,91 @@ mod tests {
                 .cmp(&right.room_id)
                 .then(enum_str(&left.good).cmp(&enum_str(&right.good)))
         });
+        assert_eq!(loaded, world);
+    }
+
+    async fn layout_ctids(pool: &PgPool) -> (String, String, String, String) {
+        let deck = sqlx::query_scalar("SELECT ctid::text FROM decks WHERE index = 0")
+            .fetch_one(pool)
+            .await
+            .expect("deck ctid");
+        let room = sqlx::query_scalar("SELECT ctid::text FROM rooms WHERE id = 1")
+            .fetch_one(pool)
+            .await
+            .expect("room ctid");
+        let door = sqlx::query_scalar("SELECT ctid::text FROM doors WHERE id = 1")
+            .fetch_one(pool)
+            .await
+            .expect("door ctid");
+        let station = sqlx::query_scalar("SELECT ctid::text FROM stations WHERE id = 1")
+            .fetch_one(pool)
+            .await
+            .expect("station ctid");
+        (deck, room, door, station)
+    }
+
+    fn sort_stocks(world: &mut World) {
+        world.stocks.sort_by(|left, right| {
+            left.room_id
+                .cmp(&right.room_id)
+                .then(enum_str(&left.good).cmp(&enum_str(&right.good)))
+        });
+    }
+
+    #[tokio::test]
+    async fn save_leaves_unchanged_layout_rows_in_place() {
+        dotenv::dotenv().ok();
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let _guard = DB_TEST_LOCK.lock().await;
+        let pool = create_pool(&database_url).await.expect("pool");
+        migrate(&pool).await.expect("migrate");
+        let mut world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
+        world.step();
+        save_world(&pool, &world).await.expect("save");
+        let before = layout_ctids(&pool).await;
+
+        save_world(&pool, &world).await.expect("second save");
+        assert_eq!(layout_ctids(&pool).await, before);
+
+        world.step();
+        save_world(&pool, &world).await.expect("save after step");
+        assert_eq!(layout_ctids(&pool).await, before);
+
+        let mut loaded = load_world(&pool).await.expect("load").expect("saved world");
+        sort_stocks(&mut loaded);
+        sort_stocks(&mut world);
+        assert_eq!(loaded, world);
+    }
+
+    #[tokio::test]
+    async fn save_deletes_rows_that_left_the_world() {
+        dotenv::dotenv().ok();
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let _guard = DB_TEST_LOCK.lock().await;
+        let pool = create_pool(&database_url).await.expect("pool");
+        migrate(&pool).await.expect("migrate");
+        let mut world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
+        world.step();
+        save_world(&pool, &world).await.expect("save");
+
+        let removed = world.stocks.pop().expect("stock");
+        save_world(&pool, &world).await.expect("save without stock");
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM stocks WHERE room_id = $1 AND good = $2")
+                .bind(removed.room_id as i32)
+                .bind(enum_str(&removed.good))
+                .fetch_one(&pool)
+                .await
+                .expect("stock count");
+        assert_eq!(remaining, 0);
+
+        let mut loaded = load_world(&pool).await.expect("load").expect("saved world");
+        sort_stocks(&mut loaded);
+        sort_stocks(&mut world);
         assert_eq!(loaded, world);
     }
 }
