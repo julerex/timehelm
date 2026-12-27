@@ -4,6 +4,8 @@ use bevy::prelude::*;
 use sim::{island_center, IslandView, ISLAND_SIDE_M};
 
 const LAND_HEIGHT_M: f32 = 28.0;
+/// Land cuboid is sunk 4 m, so the walking surface sits at 24 m.
+const LAND_TOP_M: f32 = LAND_HEIGHT_M - 4.0;
 const PEOPLE_MARKERS: usize = 200;
 
 #[derive(Component)]
@@ -37,7 +39,7 @@ pub fn spawn_island(
         meshes,
         materials,
         "Island farms",
-        origin + Vec3::new(side * 0.28, side * 0.62, LAND_HEIGHT_M),
+        origin + Vec3::new(side * 0.28, side * 0.62, LAND_TOP_M + 3.0),
         Vec3::new(3_200.0, 2_400.0, 6.0),
         Color::srgb(0.55, 0.62, 0.22),
     );
@@ -46,7 +48,7 @@ pub fn spawn_island(
         meshes,
         materials,
         "Island factories",
-        origin + Vec3::new(side * 0.70, side * 0.38, LAND_HEIGHT_M + 18.0),
+        origin + Vec3::new(side * 0.70, side * 0.38, LAND_TOP_M + 18.0),
         Vec3::new(900.0, 700.0, 36.0),
         Color::srgb(0.45, 0.46, 0.48),
     );
@@ -55,7 +57,7 @@ pub fn spawn_island(
         meshes,
         materials,
         "Island warehouses",
-        origin + Vec3::new(side * 0.62, side * 0.22, LAND_HEIGHT_M + 12.0),
+        origin + Vec3::new(side * 0.62, side * 0.22, LAND_TOP_M + 12.0),
         Vec3::new(700.0, 500.0, 24.0),
         Color::srgb(0.62, 0.50, 0.28),
     );
@@ -64,7 +66,7 @@ pub fn spawn_island(
         meshes,
         materials,
         "Island quarry",
-        origin + Vec3::new(side * 0.18, side * 0.22, LAND_HEIGHT_M - 4.0),
+        origin + Vec3::new(side * 0.18, side * 0.22, LAND_TOP_M + 5.0),
         Vec3::new(800.0, 600.0, 10.0),
         Color::srgb(0.55, 0.54, 0.50),
     );
@@ -73,7 +75,7 @@ pub fn spawn_island(
         meshes,
         materials,
         "Island town",
-        origin + Vec3::new(side * 0.48, side * 0.42, LAND_HEIGHT_M + 8.0),
+        origin + Vec3::new(side * 0.48, side * 0.42, LAND_TOP_M + 8.0),
         Vec3::new(1_400.0, 1_100.0, 16.0),
         Color::srgb(0.72, 0.62, 0.48),
     );
@@ -89,7 +91,7 @@ pub fn spawn_island(
         commands.spawn((
             Mesh3d(meshes.add(Cuboid::new(18.0, 18.0, 42.0))),
             MeshMaterial3d(tree.clone()),
-            Transform::from_translation(Vec3::new(x, y, LAND_HEIGHT_M + 21.0)),
+            Transform::from_translation(Vec3::new(x, y, LAND_TOP_M + 21.0)),
             IslandScenery,
         ));
     }
@@ -109,7 +111,7 @@ pub fn spawn_island(
         commands.spawn((
             Mesh3d(meshes.add(Cuboid::new(8.0, 8.0, 18.0))),
             MeshMaterial3d(person.clone()),
-            Transform::from_translation(Vec3::new(x, y, LAND_HEIGHT_M + 17.0)),
+            Transform::from_translation(Vec3::new(x, y, LAND_TOP_M + 9.0)),
             IslandScenery,
             Name::new("Islander"),
         ));

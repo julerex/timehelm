@@ -5366,7 +5366,7 @@ mod tests {
         freeze_food_stations(&mut world);
         let flour_before = world.total(Good::FlourKg);
         let veg_before = world.total(Good::VegetablesKg);
-        let fish_before = world.total(Good::FishKg);
+        let salt_before = world.total(Good::SaltKg);
         let cash_before = world.economy.cash_usd;
         world.step();
         assert!(crate::is_tender_arrival(world.last_tick_unix));
@@ -5376,7 +5376,7 @@ mod tests {
             world.total(Good::FlourKg)
         );
         assert!(world.total(Good::VegetablesKg) > veg_before + 1_000.0);
-        assert!(world.total(Good::FishKg) > fish_before + 1_000.0);
+        assert!(world.total(Good::SaltKg) > salt_before + 100.0);
         assert!(world.economy.cash_usd < cash_before);
         assert_eq!(
             world.economy.last_tender_week,
@@ -5420,6 +5420,9 @@ mod tests {
             lng.qty = lng
                 .qty
                 .min(crate::economy::lng_room_kg(world.total(Good::LngKg)));
+        }
+        for line in &mut order {
+            line.qty = line.qty.min(world.island.stock(line.good));
         }
         let invoice = crate::economy::tender_invoice_usd(&order);
         world.economy.cash_usd = invoice * 0.5;

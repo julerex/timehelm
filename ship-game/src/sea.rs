@@ -103,7 +103,8 @@ pub fn far_sea_mesh() -> Mesh {
     let half = 45_000.0;
     let cx = SHIP_LENGTH_M * 0.5;
     let cy = SHIP_BEAM_M * 0.5;
-    let z = SEA_REST_Z - 0.05;
+    // Wave troughs reach SEA_REST_Z - 0.13. Keep the far sheet below that.
+    let z = SEA_REST_Z - 0.20;
     colored_mesh(
         vec![
             [cx - half, cy - half, z],
@@ -478,6 +479,18 @@ mod tests {
             .fold(f32::MIN, f32::max);
         assert!(max_x - min_x >= 2.0 * SHIP_LENGTH_M);
         assert!(grid.positions.iter().all(|point| point[2] == SEA_REST_Z));
+    }
+
+    #[test]
+    fn far_sea_sits_below_wave_troughs() {
+        let mesh = far_sea_mesh();
+        let positions = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .expect("positions")
+            .as_float3()
+            .expect("float3");
+        let trough = SEA_REST_Z - 0.13;
+        assert!(positions.iter().all(|point| point[2] < trough));
     }
 
     #[test]

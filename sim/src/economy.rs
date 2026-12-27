@@ -36,9 +36,9 @@ pub const WEEKLY_LNG_KG: f64 = 520_000.0;
 const VEG_KG_PER_PERSON_DAY: f64 = 0.40;
 const FISH_KG_PER_PERSON_DAY: f64 = 0.25;
 const FLOUR_KG_PER_PERSON_DAY: f64 = 0.30;
-const SALT_KG_PER_WEEK: f64 = 400.0;
-const YEAST_KG_PER_WEEK: f64 = 200.0;
-const MEDICAL_KG_PER_WEEK: f64 = 50.0;
+pub const SALT_KG_PER_WEEK: f64 = 400.0;
+pub const YEAST_KG_PER_WEEK: f64 = 200.0;
+pub const MEDICAL_KG_PER_WEEK: f64 = 50.0;
 const FIBRE_KG_PER_WEEK: f64 = 80.0;
 
 /// Wholesale price in dollars per kilogram or litre.

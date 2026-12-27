@@ -1,12 +1,13 @@
 //! A 10 km island 25 km from the ship, with farms, factories, and finite warehouses.
 //!
 //! Local extraction is limited to healthy soil, a small woodland, a granite quarry,
-//! Mediterranean rainfall, coastal salt pans, and a near-shore fishery. Iron, rare
-//! earths, copper, medical chemicals, and LNG come from imported warehouse stocks
-//! and fall as factories and the weekly tender draw them down.
+//! and Mediterranean rainfall. Iron, rare earths, copper, medical chemicals, salt,
+//! yeast, and LNG come from imported warehouse stocks and fall as factories and
+//! the weekly tender draw them down.
 
 use serde::{Deserialize, Serialize};
 
+use crate::economy::{MEDICAL_KG_PER_WEEK, SALT_KG_PER_WEEK, WEEKLY_LNG_KG, YEAST_KG_PER_WEEK};
 use crate::florida::POPULATION;
 use crate::hull::{SHIP_BEAM_M, SHIP_LENGTH_M};
 use crate::kinds::Good;
@@ -50,12 +51,12 @@ const GRANITE_CUT_KG_PER_DAY: f64 = 20_000.0;
 const GRANITE_RESERVE_KG: f64 = 50_000_000.0;
 /// Opening standing timber, kilograms.
 const OPENING_TIMBER_KG: f64 = 400_000.0;
-/// Coastal catch for the island, kilograms per day. Sea, not an island mine.
-const COASTAL_FISH_KG_PER_DAY: f64 = 5_500.0;
-/// Salt pans, kilograms per day.
-const SALT_KG_PER_DAY: f64 = 80.0;
-/// Yeast culture, kilograms per day.
-const YEAST_KG_PER_DAY: f64 = 40.0;
+/// Daily island bake, kilograms of flour. Caps salt and yeast warehouse draw.
+const BAKE_FLOUR_KG_PER_DAY: f64 = 2_000.0;
+/// Salt used by that bake, kilograms per day.
+const BAKE_SALT_KG_PER_DAY: f64 = BAKE_FLOUR_KG_PER_DAY * 0.02;
+/// Yeast used by that bake, kilograms per day.
+const BAKE_YEAST_KG_PER_DAY: f64 = BAKE_FLOUR_KG_PER_DAY * 0.01;
 /// Foundry iron draw, kilograms per day, when the warehouse still holds iron.
 const IRON_KG_PER_DAY: f64 = 400.0;
 /// Rare-earth draw for tools and fittings, kilograms per day.
@@ -66,12 +67,9 @@ const COPPER_KG_PER_DAY: f64 = 40.0;
 const MEDICAL_KG_PER_DAY: f64 = 20.0;
 /// Metal recovered from one kilogram of warehouse iron.
 const METAL_PER_IRON: f64 = 0.90;
-/// Island diet matches the ship fallback: flour, vegetables, and fish.
-const FLOUR_KG_PER_PERSON_DAY: f64 = 0.30;
+/// Island diet from soil crops: flour and vegetables covering the 0.80 kg fallback.
+const FLOUR_KG_PER_PERSON_DAY: f64 = 0.40;
 const VEG_KG_PER_PERSON_DAY: f64 = 0.40;
-const FISH_KG_PER_PERSON_DAY: f64 = 0.25;
-/// Combined daily LNG burn used to size the imported fuel warehouse.
-const LNG_KG_PER_DAY: f64 = 65_000.0;
 
 /// Axis-aligned island in ship metres. Origin is the aft-starboard corner of the hull.
 pub fn island_origin() -> [f64; 2] {
@@ -113,17 +111,24 @@ pub struct WarehouseStocks {
     pub copper_kg: f64,
     pub medical_kg: f64,
     pub lng_kg: f64,
+    #[serde(default)]
+    pub salt_kg: f64,
+    #[serde(default)]
+    pub yeast_kg: f64,
 }
 
 impl WarehouseStocks {
     pub fn opening() -> Self {
         let days = f64::from(WAREHOUSE_HORIZON_DAYS);
+        let weeks = days / 7.0;
         Self {
             iron_kg: IRON_KG_PER_DAY * days,
             rare_earth_kg: RARE_EARTH_KG_PER_DAY * days,
             copper_kg: COPPER_KG_PER_DAY * days,
-            medical_kg: MEDICAL_KG_PER_DAY * days,
-            lng_kg: LNG_KG_PER_DAY * days,
+            medical_kg: MEDICAL_KG_PER_DAY * days + MEDICAL_KG_PER_WEEK * weeks,
+            lng_kg: WEEKLY_LNG_KG * weeks,
+            salt_kg: BAKE_SALT_KG_PER_DAY * days + SALT_KG_PER_WEEK * weeks,
+            yeast_kg: BAKE_YEAST_KG_PER_DAY * days + YEAST_KG_PER_WEEK * weeks,
         }
     }
 }
@@ -156,7 +161,7 @@ impl IslandStores {
         Self {
             flour_kg: people * FLOUR_KG_PER_PERSON_DAY * 14.0,
             vegetables_kg: people * VEG_KG_PER_PERSON_DAY * 14.0,
-            fish_kg: people * FISH_KG_PER_PERSON_DAY * 14.0,
+            fish_kg: 0.0,
             bread_kg: 20_000.0,
             water_l: people * water_l_per_person_day() * 20.0,
             salt_kg: 2_000.0,
@@ -267,6 +272,8 @@ pub struct Island {
     pub iron_produced_kg: f64,
     #[serde(default)]
     pub ready: bool,
+    #[serde(default)]
+    starvation_remainder: f64,
 }
 
 impl Default for Island {
@@ -302,11 +309,14 @@ impl Default for Island {
                 copper_kg: 0.0,
                 medical_kg: 0.0,
                 lng_kg: 0.0,
+                salt_kg: 0.0,
+                yeast_kg: 0.0,
             },
             standing_timber_kg: 0.0,
             quarry_reserve_kg: 0.0,
             iron_produced_kg: 0.0,
             ready: false,
+            starvation_remainder: 0.0,
         }
     }
 }
@@ -326,6 +336,7 @@ impl Island {
             quarry_reserve_kg: GRANITE_RESERVE_KG,
             iron_produced_kg: 0.0,
             ready: true,
+            starvation_remainder: 0.0,
         };
         island.stabilize();
         island
@@ -345,6 +356,8 @@ impl Island {
             Good::CopperKg => self.warehouse.copper_kg,
             Good::MedicalKg => self.warehouse.medical_kg,
             Good::LngKg => self.warehouse.lng_kg,
+            Good::SaltKg => self.warehouse.salt_kg + self.stores.salt_kg,
+            Good::YeastKg => self.warehouse.yeast_kg + self.stores.yeast_kg,
             other => self.stores.get(other),
         }
     }
@@ -360,6 +373,12 @@ impl Island {
             Good::CopperKg => take_qty(&mut self.warehouse.copper_kg, qty),
             Good::MedicalKg => take_qty(&mut self.warehouse.medical_kg, qty),
             Good::LngKg => take_qty(&mut self.warehouse.lng_kg, qty),
+            Good::SaltKg => {
+                take_salt_or_yeast(&mut self.warehouse.salt_kg, &mut self.stores.salt_kg, qty)
+            }
+            Good::YeastKg => {
+                take_salt_or_yeast(&mut self.warehouse.yeast_kg, &mut self.stores.yeast_kg, qty)
+            }
             other => self.stores.take(other, qty),
         };
         self.stabilize();
@@ -387,7 +406,6 @@ impl Island {
         self.farm(day_fraction, labor);
         self.woodland(day_fraction, labor);
         self.quarry(day_fraction, labor);
-        self.coast_and_pans(day_fraction, labor);
         self.manufacture(day_fraction, labor);
         self.feed_islanders(day_fraction);
         self.stabilize();
@@ -420,6 +438,9 @@ impl Island {
         self.warehouse.copper_kg = round6(self.warehouse.copper_kg);
         self.warehouse.medical_kg = round6(self.warehouse.medical_kg);
         self.warehouse.lng_kg = round6(self.warehouse.lng_kg);
+        self.warehouse.salt_kg = round6(self.warehouse.salt_kg);
+        self.warehouse.yeast_kg = round6(self.warehouse.yeast_kg);
+        self.starvation_remainder = round6(self.starvation_remainder);
         self.standing_timber_kg = round6(self.standing_timber_kg);
         self.quarry_reserve_kg = round6(self.quarry_reserve_kg);
         self.iron_produced_kg = round6(self.iron_produced_kg);
@@ -458,26 +479,34 @@ impl Island {
         self.stores.granite_kg += cut;
     }
 
-    fn coast_and_pans(&mut self, day_fraction: f64, labor: f64) {
-        let scale = day_fraction * labor;
-        self.stores.fish_kg += COASTAL_FISH_KG_PER_DAY * scale;
-        self.stores.salt_kg += SALT_KG_PER_DAY * scale;
-        self.stores.yeast_kg += YEAST_KG_PER_DAY * scale;
-    }
-
     fn manufacture(&mut self, day_fraction: f64, labor: f64) {
         let scale = day_fraction * labor;
-        let bake_flour = (self.stores.flour_kg * 0.15 * scale).min(self.stores.flour_kg);
+        let bake_flour = (BAKE_FLOUR_KG_PER_DAY * scale).min(self.stores.flour_kg);
         let bake_water = bake_flour * 0.60;
+        let salt_need = bake_flour * 0.02;
+        let yeast_need = bake_flour * 0.01;
+        let salt_free = (self.warehouse.salt_kg - SALT_KG_PER_WEEK).max(0.0) + self.stores.salt_kg;
+        let yeast_free =
+            (self.warehouse.yeast_kg - YEAST_KG_PER_WEEK).max(0.0) + self.stores.yeast_kg;
         if bake_flour > 0.0
             && self.stores.water_l >= bake_water
-            && self.stores.salt_kg >= bake_flour * 0.02
+            && salt_free >= salt_need
+            && yeast_free >= yeast_need
         {
             self.stores.flour_kg -= bake_flour;
             self.stores.water_l -= bake_water;
-            self.stores.salt_kg -= bake_flour * 0.02;
-            let yeast = (bake_flour * 0.01).min(self.stores.yeast_kg);
-            self.stores.yeast_kg -= yeast;
+            take_above_reserve(
+                &mut self.warehouse.salt_kg,
+                &mut self.stores.salt_kg,
+                salt_need,
+                SALT_KG_PER_WEEK,
+            );
+            take_above_reserve(
+                &mut self.warehouse.yeast_kg,
+                &mut self.stores.yeast_kg,
+                yeast_need,
+                YEAST_KG_PER_WEEK,
+            );
             self.stores.bread_kg += bake_flour * 1.40;
         }
 
@@ -504,7 +533,8 @@ impl Island {
         self.stores.metal_kg -= metal_for_tools;
         self.stores.tool_kg += metal_for_tools * 0.90;
 
-        let medical = (MEDICAL_KG_PER_DAY * scale).min(self.warehouse.medical_kg);
+        let medical_free = (self.warehouse.medical_kg - MEDICAL_KG_PER_WEEK).max(0.0);
+        let medical = (MEDICAL_KG_PER_DAY * scale).min(medical_free);
         self.warehouse.medical_kg -= medical;
     }
 
@@ -515,16 +545,14 @@ impl Island {
         }
         let flour_need = living * FLOUR_KG_PER_PERSON_DAY * day_fraction;
         let veg_need = living * VEG_KG_PER_PERSON_DAY * day_fraction;
-        let fish_need = living * FISH_KG_PER_PERSON_DAY * day_fraction;
         let water_need = living * water_l_per_person_day() * day_fraction;
         let flour = self.stores.take(Good::FlourKg, flour_need);
         let veg = self.stores.take(Good::VegetablesKg, veg_need);
-        let fish = self.stores.take(Good::FishKg, fish_need);
         let water = self.stores.take(Good::WaterL, water_need);
-        let food_share = if flour_need + veg_need + fish_need <= 1e-9 {
+        let food_share = if flour_need + veg_need <= 1e-9 {
             1.0
         } else {
-            (flour + veg + fish) / (flour_need + veg_need + fish_need)
+            (flour + veg) / (flour_need + veg_need)
         };
         let water_share = if water_need <= 1e-9 {
             1.0
@@ -532,8 +560,10 @@ impl Island {
             water / water_need
         };
         if food_share < 0.5 || water_share < 0.5 {
-            let lost =
-                ((1.0 - food_share.min(water_share)) * living * day_fraction * 0.02).ceil() as u32;
+            self.starvation_remainder +=
+                (1.0 - food_share.min(water_share)) * living * day_fraction * 0.02;
+            let lost = self.starvation_remainder.floor() as u32;
+            self.starvation_remainder -= f64::from(lost);
             self.living = self.living.saturating_sub(lost.min(self.living));
         }
     }
@@ -553,6 +583,18 @@ fn take_qty(stock: &mut f64, qty: f64) -> f64 {
     let taken = stock.max(0.0).min(qty);
     *stock -= taken;
     taken
+}
+
+fn take_salt_or_yeast(warehouse: &mut f64, stores: &mut f64, qty: f64) -> f64 {
+    let from_warehouse = take_qty(warehouse, qty);
+    from_warehouse + take_qty(stores, qty - from_warehouse)
+}
+
+fn take_above_reserve(warehouse: &mut f64, stores: &mut f64, qty: f64, reserve: f64) {
+    let from_stores = take_qty(stores, qty);
+    let remain = qty - from_stores;
+    let available = (*warehouse - reserve).max(0.0);
+    take_qty(warehouse, remain.min(available));
 }
 
 fn round6(value: f64) -> f64 {
@@ -598,6 +640,9 @@ pub fn combined_daily_water_l() -> f64 {
 mod tests {
     use super::*;
     use crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY;
+
+    /// Combined daily LNG burn used when the 90-day supply run draws ship tanks.
+    const LNG_KG_PER_DAY: f64 = 65_000.0;
 
     #[test]
     fn island_is_ten_kilometres_square_and_twenty_five_away() {
@@ -681,15 +726,10 @@ mod tests {
             ship_water -= ship_people * water_l_per_person_day();
             ship_lng -= LNG_KG_PER_DAY;
             if day % 7 == 0 {
-                let flour = island
-                    .take_for_tender(Good::FlourKg, ship_people * FLOUR_KG_PER_PERSON_DAY * 7.0);
-                let veg = island.take_for_tender(
-                    Good::VegetablesKg,
-                    ship_people * VEG_KG_PER_PERSON_DAY * 7.0,
-                );
-                let fish = island
-                    .take_for_tender(Good::FishKg, ship_people * FISH_KG_PER_PERSON_DAY * 7.0);
-                ship_food += flour + veg + fish;
+                let ship_week = ship_people * FOOD_FALLBACK_KG_PER_PERSON_DAY * 7.0;
+                let flour = island.take_for_tender(Good::FlourKg, ship_week * 0.5);
+                let veg = island.take_for_tender(Good::VegetablesKg, ship_week * 0.5);
+                ship_food += flour + veg;
                 let water = island.take_for_tender(
                     Good::WaterL,
                     (ship_people * water_l_per_person_day() * 7.0 - ship_water).max(0.0),
@@ -723,12 +763,83 @@ mod tests {
         assert!(island.warehouse.lng_kg < opening_lng);
         assert_eq!(island.iron_produced_kg, 0.0);
         let need = COMBINED_POPULATION as f64 * FOOD_FALLBACK_KG_PER_PERSON_DAY;
-        let produced = GRAIN_HA * GRAIN_KG_PER_HA_DAY
-            + VEGETABLE_HA * VEGETABLE_KG_PER_HA_DAY
-            + COASTAL_FISH_KG_PER_DAY;
+        let produced = GRAIN_HA * GRAIN_KG_PER_HA_DAY + VEGETABLE_HA * VEGETABLE_KG_PER_HA_DAY;
         assert!(
             produced > need,
             "daily production {produced} kg should cover {need} kg for 20,000 people"
         );
+    }
+
+    #[test]
+    fn bakery_leaves_weekly_tender_salt_and_yeast() {
+        let mut island = Island::open();
+        for _ in 0..6 {
+            island.tick_day();
+        }
+        let salt = island.take_for_tender(Good::SaltKg, SALT_KG_PER_WEEK);
+        let yeast = island.take_for_tender(Good::YeastKg, YEAST_KG_PER_WEEK);
+        assert!(
+            (salt - SALT_KG_PER_WEEK).abs() < 1e-6,
+            "tender salt {salt} kg after bakery draws"
+        );
+        assert!(
+            (yeast - YEAST_KG_PER_WEEK).abs() < 1e-6,
+            "tender yeast {yeast} kg after bakery draws"
+        );
+        assert_eq!(island.iron_produced_kg, 0.0);
+        assert!(island.warehouse.salt_kg >= 0.0);
+        assert!(island.stores.fish_kg.abs() < 1e-9);
+    }
+
+    #[test]
+    fn medical_warehouse_covers_clinics_and_weekly_tender() {
+        let mut island = Island::open();
+        let opening = island.warehouse.medical_kg;
+        let days = f64::from(WAREHOUSE_HORIZON_DAYS);
+        let expected = MEDICAL_KG_PER_DAY * days + MEDICAL_KG_PER_WEEK * (days / 7.0);
+        assert!((opening - expected).abs() < 1e-6);
+        for day in 1..=WAREHOUSE_HORIZON_DAYS {
+            island.tick_day();
+            if day % 7 == 0 {
+                let taken = island.take_for_tender(Good::MedicalKg, MEDICAL_KG_PER_WEEK);
+                assert!(
+                    (taken - MEDICAL_KG_PER_WEEK).abs() < 1e-6,
+                    "medical tender short on day {day}: {taken}"
+                );
+            }
+        }
+        assert!(island.warehouse.medical_kg >= -1e-6);
+        assert!(island.warehouse.medical_kg < opening);
+    }
+
+    #[test]
+    fn starvation_rounding_does_not_kill_an_islander_every_minute() {
+        let mut island = Island::open();
+        island.stores.flour_kg = 0.0;
+        island.stores.vegetables_kg = 0.0;
+        island.stores.bread_kg = 0.0;
+        island.stores.fish_kg = 0.0;
+        island.feed_islanders(1.0 / 1440.0);
+        assert_eq!(island.living, island.population);
+        for _ in 0..20 {
+            island.feed_islanders(1.0 / 1440.0);
+        }
+        assert!(island.living < island.population);
+        assert!(
+            island.population - island.living < 20,
+            "lost {} islanders in 21 starved minutes",
+            island.population - island.living
+        );
+    }
+
+    #[test]
+    fn local_land_does_not_land_fish_or_pan_salt() {
+        let mut island = Island::open();
+        let salt = island.stock(Good::SaltKg);
+        let yeast = island.stock(Good::YeastKg);
+        island.tick_day();
+        assert!(island.stores.fish_kg.abs() < 1e-9);
+        assert!(island.stock(Good::SaltKg) <= salt + 1e-6);
+        assert!(island.stock(Good::YeastKg) <= yeast + 1e-6);
     }
 }

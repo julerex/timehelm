@@ -294,6 +294,7 @@ struct CameraRig {
     yaw: f32,
     pitch: f32,
     distance: f32,
+    island_framing: bool,
 }
 
 #[derive(Resource)]
@@ -487,7 +488,16 @@ impl CameraRig {
             yaw: dir.y.atan2(dir.x),
             pitch: dir.z.asin(),
             distance: CAM_DEFAULT_DISTANCE_M,
+            island_framing: false,
         }
+    }
+
+    fn restore_ship_view(&mut self, deck: usize) {
+        let ship = Self::default_for_deck(deck);
+        self.yaw = ship.yaw;
+        self.pitch = ship.pitch;
+        self.distance = ship.distance;
+        self.island_framing = false;
     }
 }
 
@@ -1105,6 +1115,10 @@ fn animate_crew(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "plan view needs the current deck so an island camera can snap back to the ship"
+)]
 fn camera_controls(
     time: Res<Time>,
     actions: Query<&ActionState<ViewerAction>>,
@@ -1113,6 +1127,7 @@ fn camera_controls(
     mut motion: MessageReader<MouseMotion>,
     mut rig: ResMut<CameraRig>,
     mut plan: ResMut<PlanView>,
+    deck: Res<CurrentDeck>,
 ) {
     if goto.open {
         for _ in scroll.read() {}
@@ -1124,6 +1139,11 @@ fn camera_controls(
     };
     if action.just_pressed(&ViewerAction::Plan) {
         plan.enabled = !plan.enabled;
+        if plan.enabled && rig.island_framing {
+            let ship = CameraRig::default_for_deck(deck.0);
+            rig.target = ship.target;
+            rig.restore_ship_view(deck.0);
+        }
     }
     let dt = time.delta_secs();
     let pan = action.axis_pair(&ViewerAction::Pan);
@@ -1132,7 +1152,11 @@ fn camera_controls(
     } else {
         pan_basis(&rig)
     };
-    let distance = rig.distance;
+    let distance = if plan.enabled {
+        CAM_DEFAULT_DISTANCE_M
+    } else {
+        rig.distance
+    };
     rig.target += keyboard_pan_delta(pan, dt, right, forward, distance);
 
     let mut scroll_y = 0.0;
@@ -1256,6 +1280,10 @@ fn deck_and_keymap(
     }
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "goto needs the plan flag so an island jump does not leave the ship plan"
+)]
 fn goto_palette(
     actions: Query<&ActionState<ViewerAction>>,
     live: Res<LiveWorld>,
@@ -1264,6 +1292,7 @@ fn goto_palette(
     mut palette: ResMut<GotoPalette>,
     mut rig: ResMut<CameraRig>,
     mut deck: ResMut<CurrentDeck>,
+    plan: Res<PlanView>,
 ) {
     let Ok(action) = actions.single() else {
         return;
@@ -1321,23 +1350,28 @@ fn goto_palette(
 
     if keys.just_pressed(KeyCode::Enter) {
         if let Some(location) = palette.chosen() {
-            apply_goto(&mut rig, &mut deck, &location);
+            apply_goto(&mut rig, &mut deck, &location, plan.enabled);
             palette.close();
         }
     }
 }
 
-fn apply_goto(rig: &mut CameraRig, deck: &mut CurrentDeck, location: &GotoLocation) {
-    rig.target = location.target;
-    deck.0 = location.deck;
+fn apply_goto(rig: &mut CameraRig, deck: &mut CurrentDeck, location: &GotoLocation, plan: bool) {
     if location.name.starts_with("Island") {
+        if plan {
+            return;
+        }
+        rig.target = location.target;
+        deck.0 = location.deck;
         rig.distance = CAM_ISLAND_DISTANCE_M;
         rig.pitch = CAM_ISLAND_PITCH;
-    } else {
-        let ship = CameraRig::default_for_deck(location.deck);
-        rig.distance = ship.distance;
-        rig.pitch = ship.pitch;
-        rig.yaw = ship.yaw;
+        rig.island_framing = true;
+        return;
+    }
+    rig.target = location.target;
+    deck.0 = location.deck;
+    if rig.island_framing {
+        rig.restore_ship_view(location.deck);
     }
 }
 
@@ -2946,6 +2980,55 @@ mod tests {
         assert!((rig.distance - ship.distance).abs() < 1e-3);
         assert!((rig.pitch - ship.pitch).abs() < 1e-3);
         assert!((rig.yaw - ship.yaw).abs() < 1e-3);
+    }
+
+    #[test]
+    fn ship_goto_keeps_the_orbit_when_the_camera_never_left_the_ship() {
+        let mut app = camera_app();
+        app.world_mut().resource_mut::<LiveWorld>().snapshot = Some(live_snapshot());
+        app.update();
+        {
+            let mut rig = app.world_mut().resource_mut::<CameraRig>();
+            rig.distance = 80.0;
+            rig.pitch = 0.40;
+            rig.yaw = 1.10;
+        }
+
+        tap(&mut app, KeyCode::KeyG);
+        type_text(&mut app, "bridge");
+        tap(&mut app, KeyCode::Enter);
+        let rig = app.world().resource::<CameraRig>();
+        assert_eq!(app.world().resource::<CurrentDeck>().0, 12);
+        assert!((rig.distance - 80.0).abs() < 1e-3);
+        assert!((rig.pitch - 0.40).abs() < 1e-3);
+        assert!((rig.yaw - 1.10).abs() < 1e-3);
+        assert!(!rig.island_framing);
+    }
+
+    #[test]
+    fn plan_view_stays_on_the_ship_after_an_island_goto() {
+        let mut app = camera_app();
+        app.world_mut().resource_mut::<LiveWorld>().snapshot = Some(live_snapshot());
+        app.update();
+        let start = app.world().resource::<CameraRig>().target;
+
+        tap(&mut app, KeyCode::KeyP);
+        assert!(app.world().resource::<PlanView>().enabled);
+        tap(&mut app, KeyCode::KeyG);
+        type_text(&mut app, "Island");
+        tap(&mut app, KeyCode::Enter);
+        let rig = app.world().resource::<CameraRig>();
+        assert!((rig.target - start).length() < 1e-3);
+        assert!(!rig.island_framing);
+        assert!((rig.distance - CAM_DEFAULT_DISTANCE_M).abs() < 1e-3);
+    }
+
+    #[test]
+    fn plan_pan_uses_the_ship_camera_distance() {
+        let island = keyboard_pan_delta(Vec2::X, 1.0, Vec3::X, Vec3::Y, CAM_ISLAND_DISTANCE_M);
+        let plan = keyboard_pan_delta(Vec2::X, 1.0, Vec3::X, Vec3::Y, CAM_DEFAULT_DISTANCE_M);
+        assert!((island.x - CAMERA_FAR_PAN_SPEED_M_S).abs() < 1e-3);
+        assert!((plan.x - CAMERA_PAN_SPEED_M_S).abs() < 1e-3);
     }
 
     #[test]
