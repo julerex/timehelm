@@ -21,10 +21,11 @@ use crate::deck_geometry::{
     HULL_PLATE_HALF_THICKNESS_M,
 };
 use crate::goto::{locations_for_world, typed_char, GotoLocation, GotoPalette};
+use crate::island_view::spawn_island;
 use crate::lamps::{lamp_uniform, LAMP_LIMIT};
 use crate::sea::{
-    animate_sea, sea_mesh, sea_skirt_mesh, split_pool_mesh, SeaMaterial, SeaPlugin, SeaSurface,
-    SharedSeaMaterial,
+    animate_sea, far_sea_mesh, sea_mesh, sea_skirt_mesh, split_pool_mesh, SeaMaterial, SeaPlugin,
+    SeaSurface, SharedSeaMaterial,
 };
 use crate::shader_embed::ShipShaderEmbedPlugin;
 use crate::shared::{asset_plugin, primary_window};
@@ -69,9 +70,11 @@ const CAMERA_MOUSE_ORBIT_SENS: f32 = 0.005;
 const CAMERA_MOUSE_PAN_SENS: f32 = 0.0022;
 const CAM_DEFAULT_DISTANCE_M: f32 = 44.0;
 const CAM_MIN_DISTANCE_M: f32 = 5.0;
-const CAM_MAX_DISTANCE_M: f32 = 6200.0;
-/// Perspective far plane. Covers a full dolly plus the sea grid, which reaches about 750 m past the hull.
-const PERSPECTIVE_FAR_M: f32 = 8_000.0;
+const CAM_MAX_DISTANCE_M: f32 = 28_000.0;
+/// Perspective far plane. Covers a full dolly plus the island, 25 km from the ship.
+const PERSPECTIVE_FAR_M: f32 = 80_000.0;
+/// Fast pan once the camera has pulled back toward the island.
+const CAMERA_FAR_PAN_SPEED_M_S: f32 = 2_000.0;
 const CAM_PITCH_MIN: f32 = 0.15;
 const CAM_PITCH_MAX: f32 = 1.42;
 const FLOOR_THICKNESS_M: f32 = 0.22;
@@ -734,6 +737,7 @@ fn spawn_ship_once(
     live: Res<LiveWorld>,
     mut spawned: ResMut<ShipSpawned>,
     sky: Res<FloridaSky>,
+    mut standard_materials: ResMut<Assets<StandardMaterial>>,
 ) {
     if spawned.0 || !live.is_changed() {
         return;
@@ -877,6 +881,9 @@ fn spawn_ship_once(
     }
     commands.insert_resource(CabinLamps(lamp_uniform(&snapshot.rooms)));
     spawn_sea(&mut commands, &mut meshes, &sea, &clip.0);
+    if let Some(island) = snapshot.island.as_ref() {
+        spawn_island(&mut commands, &mut meshes, &mut standard_materials, island);
+    }
     spawn_balconies(
         &mut commands,
         &mut meshes,
@@ -957,6 +964,10 @@ fn spawn_sea(
         Mesh3d(meshes.add(sea_mesh(0.0))),
         MeshMaterial3d(sea.clone()),
         SeaSurface,
+    ));
+    commands.spawn((
+        Mesh3d(meshes.add(far_sea_mesh())),
+        MeshMaterial3d(sea.clone()),
     ));
 }
 
@@ -1118,7 +1129,8 @@ fn camera_controls(
     } else {
         pan_basis(&rig)
     };
-    rig.target += keyboard_pan_delta(pan, dt, right, forward);
+    let distance = rig.distance;
+    rig.target += keyboard_pan_delta(pan, dt, right, forward, distance);
 
     let mut scroll_y = 0.0;
     for event in scroll.read() {
@@ -1315,6 +1327,10 @@ fn goto_palette(
 fn apply_goto(rig: &mut CameraRig, deck: &mut CurrentDeck, location: &GotoLocation) {
     rig.target = location.target;
     deck.0 = location.deck;
+    if location.name.starts_with("Island") {
+        rig.distance = 6_500.0;
+        rig.pitch = 0.55;
+    }
 }
 
 fn sync_goto_panel(
@@ -1668,12 +1684,14 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool) -> String {
     };
     let totals = &snapshot.totals;
     format!(
-        "{clock} · {deck_name} · {view} · {} aboard · food {:.0}d · water {:.0}d\n${:.0} · tender {:.1}d · power {:.0}/{:.0} kWh/min · P plan · H help · G goto",
+        "{clock} · {deck_name} · {view} · {} aboard · {} island · food {:.0}d · water {:.0}d\n${:.0} · tender {:.1}d · iron {:.0} kg · power {:.0}/{:.0} kWh/min · P plan · H help · G goto",
         totals.crew,
+        totals.island_living,
         totals.food_days,
         totals.water_days,
         totals.cash_usd,
         totals.tender_days,
+        totals.warehouse_iron_kg,
         snapshot.power.supply_kwh,
         snapshot.power.demand_kwh
     )
@@ -2368,8 +2386,13 @@ fn dir_from_yaw_pitch(yaw: f32, pitch: f32) -> Vec3 {
     Vec3::new(cp * yaw.cos(), cp * yaw.sin(), pitch.sin())
 }
 
-fn keyboard_pan_delta(pan: Vec2, dt: f32, right: Vec3, forward: Vec3) -> Vec3 {
-    right * pan.x * CAMERA_PAN_SPEED_M_S * dt + forward * pan.y * CAMERA_PAN_SPEED_M_S * dt
+fn keyboard_pan_delta(pan: Vec2, dt: f32, right: Vec3, forward: Vec3, distance: f32) -> Vec3 {
+    let speed = if distance > 800.0 {
+        CAMERA_FAR_PAN_SPEED_M_S
+    } else {
+        CAMERA_PAN_SPEED_M_S
+    };
+    right * pan.x * speed * dt + forward * pan.y * speed * dt
 }
 
 /// Next deck index, or `None` when the press would move past an end deck.
@@ -2535,7 +2558,7 @@ mod tests {
 
     #[test]
     fn keyboard_pan_is_100_metres_per_second_and_stays_level() {
-        let delta = keyboard_pan_delta(Vec2::new(1.0, -0.5), 2.0, Vec3::X, Vec3::Y);
+        let delta = keyboard_pan_delta(Vec2::new(1.0, -0.5), 2.0, Vec3::X, Vec3::Y, 44.0);
         assert_eq!(delta, Vec3::new(200.0, -100.0, 0.0));
 
         let mut app = camera_app();
@@ -2732,6 +2755,7 @@ mod tests {
             best.max((dx * dx + dy * dy).sqrt())
         });
         assert!(PERSPECTIVE_FAR_M > CAM_MAX_DISTANCE_M + radius);
+        assert!(PERSPECTIVE_FAR_M > sim::ISLAND_DISTANCE_M as f32 + sim::ISLAND_SIDE_M as f32);
     }
 
     #[test]

@@ -69,6 +69,10 @@ pub fn unit_price_usd(good: Good) -> f64 {
         | Good::WastewaterL
         | Good::ProcessLossKg => 0.0,
         Good::LngKg => 0.70,
+        Good::IronKg => 0.45,
+        Good::RareEarthKg => 40.00,
+        Good::CopperKg => 8.00,
+        Good::GraniteKg => 0.08,
     }
 }
 
@@ -79,8 +83,14 @@ pub struct TenderLine {
     pub qty: f64,
 }
 
+/// Weekly timber the island sawmill can spare, kilograms.
+pub const WEEKLY_TIMBER_KG: f64 = 1_500.0;
+/// Weekly metal the island foundry can spare after warehouse iron, kilograms.
+pub const WEEKLY_METAL_KG: f64 = 800.0;
+
 /// Weekly order sized for [`POPULATION`] people and seven days.
-pub fn weekly_tender_order() -> [TenderLine; 8] {
+/// The Monday boat loads these goods from the island, not from an outside market.
+pub fn weekly_tender_order() -> [TenderLine; 10] {
     let people = POPULATION as f64;
     [
         TenderLine {
@@ -114,6 +124,14 @@ pub fn weekly_tender_order() -> [TenderLine; 8] {
         TenderLine {
             good: Good::LngKg,
             qty: WEEKLY_LNG_KG,
+        },
+        TenderLine {
+            good: Good::TimberKg,
+            qty: WEEKLY_TIMBER_KG,
+        },
+        TenderLine {
+            good: Good::MetalKg,
+            qty: WEEKLY_METAL_KG,
         },
     ]
 }

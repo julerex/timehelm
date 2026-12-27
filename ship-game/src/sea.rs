@@ -98,6 +98,26 @@ pub fn sea_rest_grid() -> SeaGrid {
     SeaGrid { positions }
 }
 
+/// Flat water from the near grid out past the island, 25 km to port.
+pub fn far_sea_mesh() -> Mesh {
+    let half = 45_000.0;
+    let cx = SHIP_LENGTH_M * 0.5;
+    let cy = SHIP_BEAM_M * 0.5;
+    let z = SEA_REST_Z - 0.05;
+    colored_mesh(
+        vec![
+            [cx - half, cy - half, z],
+            [cx + half, cy - half, z],
+            [cx + half, cy + half, z],
+            [cx - half, cy + half, z],
+        ],
+        vec![[0.0, 0.0, 1.0]; 4],
+        vec![[0.0, 0.0]; 4],
+        vec![[1.0, 1.0, 1.0, 1.0]; 4],
+        vec![0, 1, 2, 0, 2, 3],
+    )
+}
+
 pub fn sea_mesh(time: f32) -> Mesh {
     let grid = sea_rest_grid();
     let mut positions = grid.positions;

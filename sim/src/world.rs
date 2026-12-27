@@ -71,6 +71,8 @@ pub struct World {
     pub support: SupportPlant,
     #[serde(default)]
     pub economy: HotelEconomy,
+    #[serde(default)]
+    pub island: crate::island::Island,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -254,6 +256,7 @@ impl World {
             power: PowerReport::default(),
             support: SupportPlant::default(),
             economy: HotelEconomy::open(last_tick_unix),
+            island: crate::island::Island::open(),
         };
         world.crops = world
             .rooms
@@ -269,6 +272,7 @@ impl World {
         world.endow();
         world.hydrate_support();
         world.hydrate_economy();
+        world.hydrate_island();
         Ok(world)
     }
 
@@ -286,6 +290,11 @@ impl World {
     /// Seed the hotel account for a save that predates cash and the weekly tender.
     pub fn hydrate_economy(&mut self) {
         self.economy.hydrate(self.last_tick_unix);
+    }
+
+    /// Place the island for a save that predates the 10 km supply island.
+    pub fn hydrate_island(&mut self) {
+        self.island.hydrate();
     }
 
     /// Replace the roster with the current 10,000-person muster, keeping rooms and stocks.
@@ -329,6 +338,8 @@ impl World {
         self.tick_fishing(minute);
         self.tick_wear(minute);
         self.tick_economy(minute);
+        self.hydrate_island();
+        self.island.tick_minute();
         self.tick_movement(minute);
     }
 
@@ -1310,6 +1321,10 @@ impl World {
         if let Some(lng) = order.iter_mut().find(|line| line.good == Good::LngKg) {
             lng.qty = lng.qty.min(lng_room_kg(self.total(Good::LngKg)));
         }
+        self.hydrate_island();
+        for line in &mut order {
+            line.qty = line.qty.min(self.island.stock(line.good));
+        }
         let invoice = tender_invoice_usd(&order);
         let paid = if invoice <= 1e-9 {
             1.0
@@ -1322,7 +1337,7 @@ impl World {
         self.economy.cash_usd -= spend;
         let mut food_kg = 0.0;
         for line in order {
-            let qty = line.qty * paid;
+            let qty = self.island.take_for_tender(line.good, line.qty * paid);
             if qty <= 0.0 {
                 continue;
             }
@@ -1969,18 +1984,19 @@ fn tender_room(good: Good) -> RoomKind {
         Good::FlourKg | Good::SaltKg | Good::YeastKg | Good::FibreKg => RoomKind::DryStore,
         Good::MedicalKg => RoomKind::Clinic,
         Good::LngKg => RoomKind::FuelStore,
+        Good::TimberKg | Good::PlankKg => RoomKind::TimberStore,
+        Good::MetalKg | Good::ScrapKg | Good::IronKg | Good::CopperKg | Good::RareEarthKg => {
+            RoomKind::MetalStore
+        }
         Good::WaterL
         | Good::BreadKg
         | Good::MealKg
         | Good::ClothKg
         | Good::GarmentKg
-        | Good::TimberKg
-        | Good::PlankKg
-        | Good::MetalKg
-        | Good::ScrapKg
         | Good::ToolKg
         | Good::NutrientKg
         | Good::CompostKg
+        | Good::GraniteKg
         | Good::SeawaterL
         | Good::BrineL
         | Good::WaterVaporKg
@@ -5472,5 +5488,60 @@ mod tests {
         );
         world.step();
         assert!(world.total(Good::LngKg) > 10_000.0);
+    }
+
+    #[test]
+    fn generated_world_places_the_supply_island() {
+        let world = World::generate(70, 1_700_000_000).expect("layout");
+        assert!(world.island.ready);
+        assert_eq!(world.island.population, crate::ISLAND_POPULATION as u32);
+        assert_eq!(world.island.living, crate::ISLAND_POPULATION as u32);
+        assert!((world.island.side_m - crate::ISLAND_SIDE_M).abs() < 1e-9);
+        assert!((crate::island_distance_m() - crate::ISLAND_DISTANCE_M).abs() < 1e-6);
+        assert_eq!(world.crew.len(), POPULATION);
+        assert_eq!(
+            world.crew.len() + world.island.living as usize,
+            crate::COMBINED_POPULATION
+        );
+    }
+
+    #[test]
+    fn monday_tender_loads_food_and_fuel_from_the_island() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(71, start).expect("layout");
+        freeze_food_stations(&mut world);
+        let island_flour = world.island.stores.flour_kg;
+        let island_lng = world.island.warehouse.lng_kg;
+        let ship_flour = world.total(Good::FlourKg);
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        assert!(world.total(Good::FlourKg) > ship_flour + 1_000.0);
+        assert!(world.island.stores.flour_kg < island_flour);
+        assert!(world.island.warehouse.lng_kg < island_lng);
+        assert!(world.total(Good::TimberKg) > 2500.0);
+        assert!(world.total(Good::MetalKg) > 900.0);
+    }
+
+    #[test]
+    fn empty_island_stores_keep_the_tender_from_inventing_food() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(72, start).expect("layout");
+        freeze_food_stations(&mut world);
+        world.island.stores.flour_kg = 0.0;
+        world.island.stores.vegetables_kg = 0.0;
+        world.island.stores.fish_kg = 0.0;
+        let flour_before = world.total(Good::FlourKg);
+        world.step();
+        assert!((world.total(Good::FlourKg) - flour_before).abs() < 1.0);
+    }
+
+    #[test]
+    fn hydrate_island_seeds_a_save_that_predates_the_island() {
+        let mut world = World::generate(73, 1_700_000_000).expect("layout");
+        world.island = crate::island::Island::default();
+        world.hydrate_island();
+        assert!(world.island.ready);
+        assert_eq!(world.island.living, crate::ISLAND_POPULATION as u32);
+        assert!(world.island.warehouse.iron_kg > 0.0);
     }
 }
