@@ -1249,7 +1249,7 @@ impl World {
                 if !is_alive(&self.crew[index]) {
                     continue;
                 }
-                self.move_crew(index, goal, adj, hops, &mut movers);
+                self.move_crew(index, goal, minute, adj, hops, &mut movers);
             }
         });
     }
@@ -1369,13 +1369,18 @@ impl World {
         &mut self,
         index: usize,
         goal: u32,
+        minute: u32,
         adj: &[Vec<u32>],
         hops: &mut HopCache,
         movers: &mut MoveCache,
     ) {
         let current = self.crew[index].room_id;
         if current == goal {
-            self.spread_in_room(index, movers);
+            if self.strolls_in_place(index, minute) {
+                self.stroll_in_room(index, minute, movers);
+            } else {
+                self.spread_in_room(index, movers);
+            }
             return;
         }
         let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue);
@@ -1439,6 +1444,52 @@ impl World {
         movers
             .first_free_spot(room_id, index, &spots)
             .unwrap_or_else(|| polygon_centroid(polygon))
+    }
+
+    /// Off-duty people already in a daytime mess or restaurant keep walking.
+    fn strolls_in_place(&self, index: usize, minute: u32) -> bool {
+        if is_night_minute(minute) {
+            return false;
+        }
+        let Some(crew) = self.crew.get(index) else {
+            return false;
+        };
+        if working_now(crew.station_id, crew.watch_offset_min, minute)
+            || crew.activity == Activity::Eating
+            || crew.activity == Activity::Treating
+        {
+            return false;
+        }
+        self.rooms
+            .get(crew.room_id as usize)
+            .is_some_and(|room| matches!(room.kind, RoomKind::Mess | RoomKind::Restaurant))
+    }
+
+    /// Walk toward another stand spot in the current room.
+    fn stroll_in_room(&mut self, index: usize, minute: u32, movers: &mut MoveCache) {
+        let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue);
+        if budget <= f32::EPSILON {
+            return;
+        }
+        let room_id = self.crew[index].room_id;
+        let spots = movers.spots(self, room_id).points.clone();
+        let current = (self.crew[index].x, self.crew[index].y);
+        let Some((tx, ty)) = next_stroll_spot(&spots, current, self.crew[index].id, minute) else {
+            self.spread_in_room(index, movers);
+            return;
+        };
+        let mut x = current.0;
+        let mut y = current.1;
+        let _ = walk_toward(&mut x, &mut y, tx, ty, budget);
+        self.crew[index].x = x;
+        self.crew[index].y = y;
+        if self.crew[index].activity != Activity::Eating
+            && self.crew[index].activity != Activity::Treating
+        {
+            self.crew[index].activity = Activity::Walking;
+        }
+        movers.relocate(index, room_id, room_id, x, y);
+        self.spread_in_room(index, movers);
     }
 
     /// Give a living person their own point when they are already in the goal room.
@@ -2160,6 +2211,21 @@ fn walk_toward(x: &mut f32, y: &mut f32, tx: f32, ty: f32, budget: f32) -> f32 {
 
 fn same_point(left: (f32, f32), right: (f32, f32)) -> bool {
     (left.0 - right.0).abs() <= POINT_SHARE_M && (left.1 - right.1).abs() <= POINT_SHARE_M
+}
+
+fn next_stroll_spot(
+    spots: &[(f32, f32)],
+    current: (f32, f32),
+    crew_id: u32,
+    minute: u32,
+) -> Option<(f32, f32)> {
+    if spots.is_empty() {
+        return None;
+    }
+    let start = (crew_id as usize).wrapping_add(minute as usize) % spots.len();
+    (0..spots.len())
+        .map(|offset| spots[(start + offset) % spots.len()])
+        .find(|spot| !same_point(*spot, current))
 }
 
 fn point_taken(point: (f32, f32), occupied: &[(f32, f32)]) -> bool {
@@ -4835,6 +4901,40 @@ mod tests {
             crate::format_unix_florida(midnight - STEP_SECONDS)
         );
         assert!(world.snapshot().clock_utc.ends_with(" EST"));
+    }
+
+    #[test]
+    fn people_change_position_during_daytime_activity() {
+        let start = crate::unix_at_florida_minute(2026, 12, 27, 10 * 60).expect("10:00");
+        let mut world = World::generate(8, start).expect("layout");
+        assert!(!crate::is_florida_night(
+            world.last_tick_unix + STEP_SECONDS
+        ));
+        // Leave the overnight berths and settle into daytime rooms first.
+        for _ in 0..25 {
+            world.step();
+            assert!(!crate::is_florida_night(world.last_tick_unix));
+        }
+        let before: Vec<(f32, f32, u8)> = world
+            .crew
+            .iter()
+            .map(|crew| (crew.x, crew.y, crew.deck))
+            .collect();
+        world.step();
+        assert!(!crate::is_florida_night(world.last_tick_unix));
+        let moved = world
+            .crew
+            .iter()
+            .zip(before)
+            .filter(|(crew, (x, y, deck))| {
+                crew.health > 0.0
+                    && (crew.deck != *deck || (crew.x - *x).hypot(crew.y - *y) > POINT_SHARE_M)
+            })
+            .count();
+        assert!(
+            moved > POPULATION / 2,
+            "only {moved} living people changed position during daytime activity"
+        );
     }
 
     #[test]
