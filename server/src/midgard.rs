@@ -1,0 +1,611 @@
+//! Midgard mutual-credit books. Seeded from the live ship world.
+
+use anyhow::Context;
+use serde::Serialize;
+use serde_json::Value;
+use sim::{Department, World};
+use sqlx::{PgPool, Postgres, Transaction};
+
+const CREW_CREDIT_LIMIT_MJ: &str = "500";
+const CREW_POSITIVE_CAP_MJ: &str = "5000";
+const DEPARTMENT_CREDIT_LIMIT_MJ: &str = "50000";
+const DEPARTMENT_POSITIVE_CAP_MJ: &str = "200000";
+const SHIP_CREDIT_LIMIT_MJ: &str = "250000";
+const SHIP_POSITIVE_CAP_MJ: &str = "1000000";
+const DAILY_PREMIUM_MJ: &str = "12";
+
+/// Create parties, accounts, and opening inventory if the books are empty.
+pub async fn ensure_seeded(pool: &PgPool, world: &World) -> anyhow::Result<()> {
+    let seeded: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+        .fetch_optional(pool)
+        .await
+        .context("read midgard.party; apply server/migrations/0005_midgard.sql as schema_admin if the schema is missing")?;
+    if seeded.is_some_and(|(count,)| count > 0) {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+    seed_books(&mut tx, world).await?;
+    tx.commit().await?;
+    tracing::info!(
+        "Seeded midgard books for {} crew at unix {}",
+        world.crew.len(),
+        world.last_tick_unix
+    );
+    Ok(())
+}
+
+async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE midgard.books
+         SET opened_at_unix = $1, last_posted_unix = $1, updated_at = NOW()
+         WHERE id = 1",
+    )
+    .bind(world.last_tick_unix)
+    .execute(&mut **tx)
+    .await?;
+
+    let ship_id = insert_party(tx, "ship", None, None, "Time Helm", world.last_tick_unix).await?;
+    open_party_accounts(
+        tx,
+        ship_id,
+        "ship",
+        SHIP_CREDIT_LIMIT_MJ,
+        SHIP_POSITIVE_CAP_MJ,
+        world.last_tick_unix,
+    )
+    .await?;
+
+    let mut department_ids = Vec::new();
+    for department in departments() {
+        let name = department.label();
+        let id = insert_party(
+            tx,
+            "department",
+            None,
+            Some(enum_str(&department)),
+            name,
+            world.last_tick_unix,
+        )
+        .await?;
+        open_party_accounts(
+            tx,
+            id,
+            "department",
+            DEPARTMENT_CREDIT_LIMIT_MJ,
+            DEPARTMENT_POSITIVE_CAP_MJ,
+            world.last_tick_unix,
+        )
+        .await?;
+        insert_relationship(
+            tx,
+            RelationshipDraft {
+                from_party_id: id,
+                to_party_id: ship_id,
+                kind: "member_of",
+                room_id: None,
+                station_id: None,
+                started_at_unix: world.last_tick_unix,
+                detail: Some("department belongs to the ship"),
+            },
+        )
+        .await?;
+        department_ids.push((department, id));
+    }
+
+    let clinic_id = department_ids
+        .iter()
+        .find(|(department, _)| *department == Department::Clinic)
+        .map(|(_, id)| *id)
+        .context("clinic department party")?;
+    let hydro_id = department_ids
+        .iter()
+        .find(|(department, _)| *department == Department::Hydroponics)
+        .map(|(_, id)| *id)
+        .context("hydroponics department party")?;
+
+    for crew in &world.crew {
+        let party_id = insert_party(
+            tx,
+            "crew",
+            Some(crew.id as i32),
+            Some(enum_str(&crew.department)),
+            &crew.name,
+            world.last_tick_unix,
+        )
+        .await?;
+        open_party_accounts(
+            tx,
+            party_id,
+            "crew",
+            CREW_CREDIT_LIMIT_MJ,
+            CREW_POSITIVE_CAP_MJ,
+            world.last_tick_unix,
+        )
+        .await?;
+        let department_id = department_ids
+            .iter()
+            .find(|(department, _)| *department == crew.department)
+            .map(|(_, id)| *id)
+            .context("crew department party")?;
+        insert_relationship(
+            tx,
+            RelationshipDraft {
+                from_party_id: party_id,
+                to_party_id: department_id,
+                kind: "employed_by",
+                room_id: Some(crew.room_id as i32),
+                station_id: crew.station_id.map(|id| id as i32),
+                started_at_unix: world.last_tick_unix,
+                detail: Some("watch employment"),
+            },
+        )
+        .await?;
+        insert_relationship(
+            tx,
+            RelationshipDraft {
+                from_party_id: party_id,
+                to_party_id: ship_id,
+                kind: "berthed_in",
+                room_id: Some(crew.berth_id as i32),
+                station_id: None,
+                started_at_unix: world.last_tick_unix,
+                detail: Some("assigned berth"),
+            },
+        )
+        .await?;
+        insert_relationship(
+            tx,
+            RelationshipDraft {
+                from_party_id: party_id,
+                to_party_id: clinic_id,
+                kind: "clinic_panel",
+                room_id: None,
+                station_id: None,
+                started_at_unix: world.last_tick_unix,
+                detail: Some("ship clinic panel"),
+            },
+        )
+        .await?;
+        sqlx::query(
+            "INSERT INTO midgard.policy (
+                member_party_id, insurer_party_id, premium_mj_per_day, deductible_mj, opened_at_unix
+             ) VALUES ($1, $2, $3::numeric, 0, $4)",
+        )
+        .bind(party_id)
+        .bind(clinic_id)
+        .bind(DAILY_PREMIUM_MJ)
+        .bind(world.last_tick_unix)
+        .execute(&mut **tx)
+        .await?;
+        let policy_id: (i32,) = sqlx::query_as(
+            "SELECT id FROM midgard.policy WHERE member_party_id = $1 AND insurer_party_id = $2",
+        )
+        .bind(party_id)
+        .bind(clinic_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO midgard.coverage (policy_id, service, covered_fraction)
+             VALUES ($1, 'clinic_treatment', 1.0)",
+        )
+        .bind(policy_id.0)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for room in &world.rooms {
+        sqlx::query(
+            "INSERT INTO midgard.location (room_id, kind, name, deck)
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(room.id as i32)
+        .bind(enum_str(&room.kind))
+        .bind(&room.name)
+        .bind(i16::from(room.deck))
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    for crop in &world.crops {
+        sqlx::query(
+            "INSERT INTO midgard.plot (room_id, area_m2, steward_party_id)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(crop.room_id as i32)
+        .bind(crop.area_m2)
+        .bind(hydro_id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO midgard.crop_cycle (room_id, started_at_unix, progress_days, status)
+             VALUES ($1, $2, $3, 'growing')",
+        )
+        .bind(crop.room_id as i32)
+        .bind(world.last_tick_unix)
+        .bind(crop.progress_days)
+        .execute(&mut **tx)
+        .await?;
+    }
+
+    post_opening_inventory(tx, world, ship_id).await?;
+    Ok(())
+}
+
+async fn post_opening_inventory(
+    tx: &mut Transaction<'_, Postgres>,
+    world: &World,
+    ship_id: i32,
+) -> anyhow::Result<()> {
+    let inventory_id = account_id(tx, ship_id, "1200").await?;
+    let endowment_id = account_id(tx, ship_id, "3100").await?;
+    let journal_id: (i64,) = sqlx::query_as(
+        "INSERT INTO midgard.journal (posted_at_unix, kind, memo, source_kind)
+         VALUES ($1, 'opening', 'Opening ship inventory at catalog MJ prices', 'world')
+         RETURNING id",
+    )
+    .bind(world.last_tick_unix)
+    .fetch_one(&mut **tx)
+    .await?;
+
+    let mut total = 0.0;
+    for stock in &world.stocks {
+        if stock.qty <= 0.0 {
+            continue;
+        }
+        let good = enum_str(&stock.good);
+        let price: Option<(String,)> =
+            sqlx::query_as("SELECT mj_per_unit::text FROM midgard.price WHERE good = $1")
+                .bind(&good)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let Some((price,)) = price else {
+            continue;
+        };
+        let mj_per_unit: f64 = price.parse().unwrap_or(0.0);
+        let valued = ((stock.qty * mj_per_unit) * 1_000_000.0).round() / 1_000_000.0;
+        sqlx::query(
+            "INSERT INTO midgard.inventory_balance (room_id, good, qty, valued_mj, updated_at_unix)
+             VALUES ($1, $2, $3, $4::numeric, $5)
+             ON CONFLICT (room_id, good) DO UPDATE
+               SET qty = EXCLUDED.qty,
+                   valued_mj = EXCLUDED.valued_mj,
+                   updated_at_unix = EXCLUDED.updated_at_unix",
+        )
+        .bind(stock.room_id as i32)
+        .bind(&good)
+        .bind(stock.qty)
+        .bind(format!("{valued:.6}"))
+        .bind(world.last_tick_unix)
+        .execute(&mut **tx)
+        .await?;
+        if valued > 0.0 {
+            insert_line(
+                tx,
+                JournalLineDraft {
+                    journal_id: journal_id.0,
+                    account_id: inventory_id,
+                    debit_mj: Some(valued),
+                    credit_mj: None,
+                    qty: Some(stock.qty),
+                    good: Some(&good),
+                    room_id: Some(stock.room_id as i32),
+                    memo: "opening stock",
+                },
+            )
+            .await?;
+            total += valued;
+        }
+    }
+
+    if total > 0.0 {
+        insert_line(
+            tx,
+            JournalLineDraft {
+                journal_id: journal_id.0,
+                account_id: endowment_id,
+                debit_mj: None,
+                credit_mj: Some(total),
+                qty: None,
+                good: None,
+                room_id: None,
+                memo: "opening endowment",
+            },
+        )
+        .await?;
+    } else {
+        sqlx::query("DELETE FROM midgard.journal WHERE id = $1")
+            .bind(journal_id.0)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn insert_party(
+    tx: &mut Transaction<'_, Postgres>,
+    kind: &str,
+    crew_id: Option<i32>,
+    department: Option<String>,
+    name: &str,
+    opened_at_unix: i64,
+) -> anyhow::Result<i32> {
+    let row: (i32,) = sqlx::query_as(
+        "INSERT INTO midgard.party (kind, crew_id, department, name, opened_at_unix)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id",
+    )
+    .bind(kind)
+    .bind(crew_id)
+    .bind(department)
+    .bind(name)
+    .bind(opened_at_unix)
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(row.0)
+}
+
+async fn open_party_accounts(
+    tx: &mut Transaction<'_, Postgres>,
+    party_id: i32,
+    kind: &str,
+    credit_limit_mj: &str,
+    positive_cap_mj: &str,
+    opened_at_unix: i64,
+) -> anyhow::Result<()> {
+    let current = insert_account(
+        tx,
+        party_id,
+        "1000",
+        "Mutual credit current",
+        "mutual_credit",
+        "debit",
+    )
+    .await?;
+    sqlx::query(
+        "INSERT INTO midgard.credit_facility (
+            account_id, credit_limit_mj, positive_cap_mj, opened_at_unix
+         ) VALUES ($1, $2::numeric, $3::numeric, $4)",
+    )
+    .bind(current)
+    .bind(credit_limit_mj)
+    .bind(positive_cap_mj)
+    .bind(opened_at_unix)
+    .execute(&mut **tx)
+    .await?;
+    match kind {
+        "ship" => {
+            insert_account(tx, party_id, "1200", "Inventory", "asset", "debit").await?;
+            insert_account(tx, party_id, "1400", "Fuel stores", "asset", "debit").await?;
+            insert_account(
+                tx,
+                party_id,
+                "2200",
+                "Insurance reserve",
+                "liability",
+                "credit",
+            )
+            .await?;
+            insert_account(tx, party_id, "3100", "Endowment", "equity", "credit").await?;
+            insert_account(tx, party_id, "5300", "Energy expense", "expense", "debit").await?;
+        }
+        "department" => {
+            insert_account(tx, party_id, "1200", "Inventory", "asset", "debit").await?;
+            insert_account(
+                tx,
+                party_id,
+                "4000",
+                "Operating revenue",
+                "revenue",
+                "credit",
+            )
+            .await?;
+            insert_account(tx, party_id, "5100", "Cost of goods", "expense", "debit").await?;
+            insert_account(tx, party_id, "5200", "Wage expense", "expense", "debit").await?;
+        }
+        _ => {
+            insert_account(tx, party_id, "4100", "Wage income", "revenue", "credit").await?;
+            insert_account(tx, party_id, "5400", "Living expense", "expense", "debit").await?;
+        }
+    }
+    Ok(())
+}
+
+async fn insert_account(
+    tx: &mut Transaction<'_, Postgres>,
+    party_id: i32,
+    code: &str,
+    name: &str,
+    class: &str,
+    normal_balance: &str,
+) -> anyhow::Result<i32> {
+    let row: (i32,) = sqlx::query_as(
+        "INSERT INTO midgard.account (party_id, code, name, class, normal_balance)
+         VALUES ($1, $2, $3, $4, $5)
+         RETURNING id",
+    )
+    .bind(party_id)
+    .bind(code)
+    .bind(name)
+    .bind(class)
+    .bind(normal_balance)
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO midgard.account_balance (account_id, balance_mj)
+         VALUES ($1, 0)
+         ON CONFLICT (account_id) DO NOTHING",
+    )
+    .bind(row.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(row.0)
+}
+
+async fn account_id(
+    tx: &mut Transaction<'_, Postgres>,
+    party_id: i32,
+    code: &str,
+) -> anyhow::Result<i32> {
+    let row: (i32,) =
+        sqlx::query_as("SELECT id FROM midgard.account WHERE party_id = $1 AND code = $2")
+            .bind(party_id)
+            .bind(code)
+            .fetch_one(&mut **tx)
+            .await?;
+    Ok(row.0)
+}
+
+struct RelationshipDraft<'a> {
+    from_party_id: i32,
+    to_party_id: i32,
+    kind: &'a str,
+    room_id: Option<i32>,
+    station_id: Option<i32>,
+    started_at_unix: i64,
+    detail: Option<&'a str>,
+}
+
+struct JournalLineDraft<'a> {
+    journal_id: i64,
+    account_id: i32,
+    debit_mj: Option<f64>,
+    credit_mj: Option<f64>,
+    qty: Option<f64>,
+    good: Option<&'a str>,
+    room_id: Option<i32>,
+    memo: &'a str,
+}
+
+async fn insert_relationship(
+    tx: &mut Transaction<'_, Postgres>,
+    draft: RelationshipDraft<'_>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO midgard.relationship (
+            from_party_id, to_party_id, kind, room_id, station_id, started_at_unix, detail
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(draft.from_party_id)
+    .bind(draft.to_party_id)
+    .bind(draft.kind)
+    .bind(draft.room_id)
+    .bind(draft.station_id)
+    .bind(draft.started_at_unix)
+    .bind(draft.detail)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn insert_line(
+    tx: &mut Transaction<'_, Postgres>,
+    draft: JournalLineDraft<'_>,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "INSERT INTO midgard.journal_line (
+            journal_id, account_id, debit_mj, credit_mj, qty, good, room_id, memo
+         ) VALUES ($1, $2, $3::numeric, $4::numeric, $5, $6, $7, $8)",
+    )
+    .bind(draft.journal_id)
+    .bind(draft.account_id)
+    .bind(format!("{:.6}", draft.debit_mj.unwrap_or(0.0)))
+    .bind(format!("{:.6}", draft.credit_mj.unwrap_or(0.0)))
+    .bind(draft.qty)
+    .bind(draft.good)
+    .bind(draft.room_id)
+    .bind(draft.memo)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+fn departments() -> [Department; 15] {
+    [
+        Department::Engineering,
+        Department::Water,
+        Department::Waste,
+        Department::Galley,
+        Department::Bakery,
+        Department::Service,
+        Department::Hydroponics,
+        Department::Fishing,
+        Department::Clinic,
+        Department::Carpentry,
+        Department::Metalwork,
+        Department::Sewing,
+        Department::Laundry,
+        Department::Bridge,
+        Department::Relief,
+    ]
+}
+
+fn enum_str<T: Serialize>(value: &T) -> String {
+    match serde_json::to_value(value).expect("enum") {
+        Value::String(text) => text,
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{create_pool, migrate, WORLD_SEED};
+    use sim::World;
+
+    #[test]
+    fn department_seed_list_covers_every_department() {
+        assert_eq!(departments().len(), 15);
+        assert!(departments().contains(&Department::Clinic));
+        assert!(departments().contains(&Department::Relief));
+    }
+
+    #[tokio::test]
+    async fn seeded_books_open_zero_sum_mutual_credit() {
+        dotenv::dotenv().ok();
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let pool = create_pool(&database_url).await.expect("pool");
+        migrate(&pool).await.expect("migrate");
+        sqlx::query(
+            "TRUNCATE midgard.timesheet, midgard.production_line, midgard.production_order,
+                      midgard.harvest, midgard.field_input, midgard.crop_cycle, midgard.plot,
+                      midgard.shipment_line, midgard.shipment, midgard.inventory_balance,
+                      midgard.location, midgard.claim, midgard.encounter, midgard.premium,
+                      midgard.coverage, midgard.policy, midgard.transfer, midgard.journal_line,
+                      midgard.journal, midgard.account_balance, midgard.credit_facility,
+                      midgard.account, midgard.relationship, midgard.party
+             RESTART IDENTITY CASCADE",
+        )
+        .execute(&pool)
+        .await
+        .expect("clear midgard books");
+        let world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
+        ensure_seeded(&pool, &world).await.expect("seed");
+
+        let parties: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+            .fetch_one(&pool)
+            .await
+            .expect("party count");
+        assert_eq!(parties.0, 1 + 15 + world.crew.len() as i64);
+
+        let credit: (bool,) = sqlx::query_as(
+            "SELECT COALESCE(SUM(b.balance_mj), 0) = 0
+             FROM midgard.account_balance b
+             JOIN midgard.account a ON a.id = b.account_id
+             WHERE a.class = 'mutual_credit'",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("mutual credit sum");
+        assert!(credit.0);
+
+        let unit: (String, String) =
+            sqlx::query_as("SELECT unit, usd_cents_per_mj::text FROM midgard.books WHERE id = 1")
+                .fetch_one(&pool)
+                .await
+                .expect("books");
+        assert_eq!(unit, ("MJ".to_string(), "4.000000".to_string()));
+    }
+}
