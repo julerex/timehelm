@@ -1598,7 +1598,11 @@ impl World {
         let room_id = self.crew[index].room_id;
         let spots = movers.spots(self, room_id).points.clone();
         let current = (self.crew[index].x, self.crew[index].y);
-        let Some((tx, ty)) = next_stroll_spot(&spots, current, self.crew[index].id, minute) else {
+        let Some((tx, ty)) =
+            next_stroll_spot(&spots, current, self.crew[index].id, minute, |spot| {
+                movers.taken_by_other(room_id, index, spot)
+            })
+        else {
             self.spread_in_room(index, movers);
             return;
         };
@@ -1613,7 +1617,54 @@ impl World {
             self.crew[index].activity = Activity::Walking;
         }
         movers.relocate(index, room_id, room_id, x, y);
+        if movers
+            .living_other_at(self, room_id, index, (x, y))
+            .is_some()
+            && self.swap_stroll_origin(index, room_id, current, (x, y), &spots, movers)
+        {
+            return;
+        }
+        if movers.taken_by_other(room_id, index, (x, y))
+            && movers
+                .living_other_at(self, room_id, index, (x, y))
+                .is_none()
+        {
+            return;
+        }
         self.spread_in_room(index, movers);
+    }
+
+    /// In a full room the only free stand spot is the one just left. Move every
+    /// living diner off the destination so the walker is not left sharing it
+    /// and the stroll is not undone. Dead crew stay where they died.
+    fn swap_stroll_origin(
+        &mut self,
+        index: usize,
+        room_id: u32,
+        origin: (f32, f32),
+        dest: (f32, f32),
+        spots: &[(f32, f32)],
+        movers: &mut MoveCache,
+    ) -> bool {
+        if same_point(origin, dest) || !spots.iter().any(|spot| same_point(*spot, origin)) {
+            return false;
+        }
+        let mut moved = false;
+        while let Some(other) = movers.living_other_at(self, room_id, index, dest) {
+            let point = if !movers.taken_by_other(room_id, index, origin) {
+                origin
+            } else {
+                match movers.first_free_spot(room_id, index, spots) {
+                    Some(free) if !same_point(free, dest) => free,
+                    _ => origin,
+                }
+            };
+            self.crew[other].x = point.0;
+            self.crew[other].y = point.1;
+            movers.relocate(other, room_id, room_id, point.0, point.1);
+            moved = true;
+        }
+        moved && movers.living_other_at(self, room_id, index, dest).is_none()
     }
 
     /// Give a living person their own point when they are already in the goal room.
@@ -2075,6 +2126,27 @@ impl MoveCache {
         self.spots[index].as_ref().expect("stand spots")
     }
 
+    fn living_other_at(
+        &self,
+        world: &World,
+        room_id: u32,
+        except: usize,
+        point: (f32, f32),
+    ) -> Option<usize> {
+        self.by_room
+            .get(room_id as usize)?
+            .iter()
+            .copied()
+            .find(|&index| {
+                index != except
+                    && world.crew.get(index).is_some_and(is_alive)
+                    && self
+                        .points
+                        .get(index)
+                        .is_some_and(|other| same_point(*other, point))
+            })
+    }
+
     fn taken_by_other(&self, room_id: u32, except: usize, point: (f32, f32)) -> bool {
         let Some(map) = self.occupied.get(room_id as usize) else {
             return false;
@@ -2375,14 +2447,17 @@ fn next_stroll_spot(
     current: (f32, f32),
     crew_id: u32,
     minute: u32,
+    occupied: impl Fn((f32, f32)) -> bool,
 ) -> Option<(f32, f32)> {
     if spots.is_empty() {
         return None;
     }
     let start = (crew_id as usize).wrapping_add(minute as usize) % spots.len();
-    (0..spots.len())
-        .map(|offset| spots[(start + offset) % spots.len()])
-        .find(|spot| !same_point(*spot, current))
+    let ordered = (0..spots.len()).map(|offset| spots[(start + offset) % spots.len()]);
+    ordered
+        .clone()
+        .find(|spot| !same_point(*spot, current) && !occupied(*spot))
+        .or_else(|| ordered.into_iter().find(|spot| !same_point(*spot, current)))
 }
 
 fn point_taken(point: (f32, f32), occupied: &[(f32, f32)]) -> bool {
@@ -4059,6 +4134,239 @@ mod tests {
     }
 
     #[test]
+    fn a_crowded_daytime_stroll_does_not_snap_back() {
+        let start = crate::unix_at_florida_minute(2026, 12, 27, 10 * 60).expect("10:00");
+        let mut world = World::generate(48, start).expect("layout");
+        assert!(!crate::is_florida_night(
+            world.last_tick_unix + STEP_SECONDS
+        ));
+        let mess = world
+            .rooms
+            .iter()
+            .find(|room| room.kind == RoomKind::Mess)
+            .expect("mess")
+            .clone();
+        let doorway = doorway_midpoint(&world, mess.id);
+        let spots = stand_spots(mess.kind, &mess.polygon, doorway);
+        assert!(spots.points.len() >= 2);
+        let social = world.social_rooms();
+        let guests: Vec<usize> = world
+            .crew
+            .iter()
+            .enumerate()
+            .filter(|(_, crew)| {
+                crew.station_id.is_none()
+                    && world.social_room_for(crew.id, &social) == Some(mess.id)
+            })
+            .map(|(index, _)| index)
+            .take(spots.points.len())
+            .collect();
+        assert_eq!(
+            guests.len(),
+            spots.points.len(),
+            "not enough passengers to fill this mess"
+        );
+        for (guest, spot) in guests.iter().copied().zip(spots.points.iter().copied()) {
+            let crew = &mut world.crew[guest];
+            crew.hunger = 0.1;
+            crew.thirst = 0.1;
+            crew.fatigue = 0.0;
+            crew.companionship = 0.0;
+            crew.health = 1.0;
+            crew.room_id = mess.id;
+            crew.deck = mess.deck;
+            crew.x = spot.0;
+            crew.y = spot.1;
+        }
+        let before: Vec<(f32, f32)> = guests
+            .iter()
+            .map(|&index| (world.crew[index].x, world.crew[index].y))
+            .collect();
+        world.step();
+        assert!(!crate::is_florida_night(world.last_tick_unix));
+        let stayed = guests
+            .iter()
+            .zip(before)
+            .filter(|&(&index, (x, y))| {
+                world.crew[index].room_id == mess.id
+                    && same_point((world.crew[index].x, world.crew[index].y), (x, y))
+            })
+            .count();
+        assert!(
+            stayed < guests.len() / 2,
+            "{stayed} of {} crowded diners stayed on the stand spot they started from",
+            guests.len()
+        );
+        assert_living_in_room_do_not_share(&world, mess.id);
+    }
+
+    #[test]
+    fn a_crowded_stroll_does_not_leave_living_diners_sharing_a_stand_spot() {
+        let start = crate::unix_at_florida_minute(2026, 12, 27, 10 * 60).expect("10:00");
+        let mut world = World::generate(48, start).expect("layout");
+        let mess = world
+            .rooms
+            .iter()
+            .find(|room| room.kind == RoomKind::Mess)
+            .expect("mess")
+            .clone();
+        let doorway = doorway_midpoint(&world, mess.id);
+        let spots = stand_spots(mess.kind, &mess.polygon, doorway);
+        assert!(spots.points.len() >= 2);
+        let social = world.social_rooms();
+        let guests: Vec<usize> = world
+            .crew
+            .iter()
+            .enumerate()
+            .filter(|(_, crew)| {
+                crew.station_id.is_none()
+                    && world.social_room_for(crew.id, &social) == Some(mess.id)
+            })
+            .map(|(index, _)| index)
+            .take(spots.points.len() + 1)
+            .collect();
+        assert_eq!(
+            guests.len(),
+            spots.points.len() + 1,
+            "not enough passengers to stack this mess"
+        );
+        for (guest, spot) in guests
+            .iter()
+            .copied()
+            .take(spots.points.len())
+            .zip(spots.points.iter().copied())
+        {
+            let crew = &mut world.crew[guest];
+            crew.hunger = 0.1;
+            crew.thirst = 0.1;
+            crew.fatigue = 0.0;
+            crew.companionship = 0.0;
+            crew.health = 1.0;
+            crew.room_id = mess.id;
+            crew.deck = mess.deck;
+            crew.x = spot.0;
+            crew.y = spot.1;
+        }
+        let walker = guests[0];
+        let stacked = guests[spots.points.len()];
+        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
+        let movers = MoveCache::new(&world);
+        let current = (world.crew[walker].x, world.crew[walker].y);
+        let dest = next_stroll_spot(
+            &spots.points,
+            current,
+            world.crew[walker].id,
+            minute,
+            |spot| movers.taken_by_other(mess.id, walker, spot),
+        )
+        .expect("stroll destination");
+        let stacked_crew = &mut world.crew[stacked];
+        stacked_crew.hunger = 0.1;
+        stacked_crew.thirst = 0.1;
+        stacked_crew.fatigue = 0.0;
+        stacked_crew.companionship = 0.0;
+        stacked_crew.health = 1.0;
+        stacked_crew.room_id = mess.id;
+        stacked_crew.deck = mess.deck;
+        stacked_crew.x = dest.0;
+        stacked_crew.y = dest.1;
+        let mut movers = MoveCache::new(&world);
+        world.stroll_in_room(walker, minute, &mut movers);
+        let walker_point = (world.crew[walker].x, world.crew[walker].y);
+        assert!(
+            !same_point(walker_point, current),
+            "stroll snapped back to the origin spot"
+        );
+        let sharing = guests.iter().copied().any(|index| {
+            index != walker
+                && is_alive(&world.crew[index])
+                && world.crew[index].room_id == mess.id
+                && same_point((world.crew[index].x, world.crew[index].y), walker_point)
+        });
+        assert!(
+            !sharing,
+            "walker shared stand spot {walker_point:?} with another living diner"
+        );
+    }
+
+    #[test]
+    fn a_daytime_stroll_does_not_move_dead_crew() {
+        let start = crate::unix_at_florida_minute(2026, 12, 27, 10 * 60).expect("10:00");
+        let mut world = World::generate(48, start).expect("layout");
+        let mess = world
+            .rooms
+            .iter()
+            .find(|room| room.kind == RoomKind::Mess)
+            .expect("mess")
+            .clone();
+        let doorway = doorway_midpoint(&world, mess.id);
+        let spots = stand_spots(mess.kind, &mess.polygon, doorway);
+        assert!(spots.points.len() >= 2);
+        let social = world.social_rooms();
+        let guests: Vec<usize> = world
+            .crew
+            .iter()
+            .enumerate()
+            .filter(|(_, crew)| {
+                crew.station_id.is_none()
+                    && world.social_room_for(crew.id, &social) == Some(mess.id)
+            })
+            .map(|(index, _)| index)
+            .take(spots.points.len())
+            .collect();
+        assert_eq!(
+            guests.len(),
+            spots.points.len(),
+            "not enough passengers to fill this mess"
+        );
+        for (guest, spot) in guests.iter().copied().zip(spots.points.iter().copied()) {
+            let crew = &mut world.crew[guest];
+            crew.hunger = 0.1;
+            crew.thirst = 0.1;
+            crew.fatigue = 0.0;
+            crew.companionship = 0.0;
+            crew.health = 1.0;
+            crew.room_id = mess.id;
+            crew.deck = mess.deck;
+            crew.x = spot.0;
+            crew.y = spot.1;
+        }
+        let walker = guests[0];
+        let minute = minute_of_day(world.last_tick_unix + STEP_SECONDS);
+        let movers = MoveCache::new(&world);
+        let current = (world.crew[walker].x, world.crew[walker].y);
+        let dest = next_stroll_spot(
+            &spots.points,
+            current,
+            world.crew[walker].id,
+            minute,
+            |spot| movers.taken_by_other(mess.id, walker, spot),
+        )
+        .expect("stroll destination");
+        let dead = guests
+            .iter()
+            .copied()
+            .find(|&index| {
+                index != walker && same_point((world.crew[index].x, world.crew[index].y), dest)
+            })
+            .expect("diner on stroll destination");
+        world.crew[dead].health = 0.0;
+        let dead_room = world.crew[dead].room_id;
+        let dead_x = world.crew[dead].x;
+        let dead_y = world.crew[dead].y;
+        let mut movers = MoveCache::new(&world);
+        world.stroll_in_room(walker, minute, &mut movers);
+        assert!(
+            !same_point((world.crew[walker].x, world.crew[walker].y), current),
+            "stroll snapped back to the origin spot"
+        );
+        assert_eq!(world.crew[dead].health, 0.0);
+        assert_eq!(world.crew[dead].room_id, dead_room);
+        assert_eq!(world.crew[dead].x, dead_x);
+        assert_eq!(world.crew[dead].y, dead_y);
+    }
+
+    #[test]
     fn short_irrigation_leaves_the_water_and_the_later_crop() {
         let mut world = World::generate(45, 1_700_000_000).expect("layout");
         assert!(world.crops.len() >= 2);
@@ -4444,6 +4752,29 @@ mod tests {
         world.step();
         assert_ne!(mess_id, lowest);
         assert_eq!(world.crew[0].room_id, next);
+    }
+
+    fn assert_living_in_room_do_not_share(world: &World, room_id: u32) {
+        for left in 0..world.crew.len() {
+            for right in (left + 1)..world.crew.len() {
+                let a = &world.crew[left];
+                let b = &world.crew[right];
+                if a.health <= 0.0
+                    || b.health <= 0.0
+                    || a.room_id != room_id
+                    || b.room_id != room_id
+                {
+                    continue;
+                }
+                assert!(
+                    !same_point((a.x, a.y), (b.x, b.y)),
+                    "{} and {} share a point in room {}",
+                    a.name,
+                    b.name,
+                    a.room_id
+                );
+            }
+        }
     }
 
     fn assert_roommates_do_not_share(world: &World) {
