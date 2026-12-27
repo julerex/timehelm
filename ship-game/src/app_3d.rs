@@ -653,7 +653,7 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(58.0),
+            top: Val::Px(88.0),
             left: Val::Px(12.0),
             padding: UiRect::all(Val::Px(12.0)),
             max_width: Val::Px(420.0),
@@ -677,7 +677,7 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(72.0),
+                top: Val::Px(102.0),
                 left: Val::Percent(50.0),
                 margin: UiRect::left(Val::Px(-210.0)),
                 width: Val::Px(420.0),
@@ -1668,10 +1668,12 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool) -> String {
     };
     let totals = &snapshot.totals;
     format!(
-        "{clock}  ·  {deck_name}  ·  {view}  ·  {} aboard  ·  food {:.0} d  ·  water {:.0} d  ·  power {:.2}/{:.2} kWh/min  ·  P plan  ·  H help  ·  G goto",
+        "{clock} · {deck_name} · {view} · {} aboard · food {:.0}d · water {:.0}d\n${:.0} · tender {:.1}d · power {:.0}/{:.0} kWh/min · P plan · H help · G goto",
         totals.crew,
         totals.food_days,
         totals.water_days,
+        totals.cash_usd,
+        totals.tender_days,
         snapshot.power.supply_kwh,
         snapshot.power.demand_kwh
     )

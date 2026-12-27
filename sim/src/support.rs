@@ -5,8 +5,8 @@
 //! matching transfer and treatment rates, so daytime production covers hotel
 //! water while the night watch is asleep. Renewable food uses the same idea:
 //! bakery, galley, composting, hydroponics, and fishing keep their published
-//! recipes and rates, and the ship multiplies the output so 10,000 people can
-//! eat after the opening stores are gone.
+//! recipes and rates, and the ship multiplies the output so those stations
+//! remain a supplement beside the weekly tender.
 
 use serde::{Deserialize, Serialize};
 
@@ -87,11 +87,12 @@ fn on_watch(offset_min: u32, minute_of_day: u32) -> bool {
     (minute_of_day + offset_min) % 1440 < WATCH_MINUTES
 }
 
-/// Scale renewable food so staffed daytime harvest covers everyone aboard
-/// after bread is gone. `unscaled_kg_per_day` is hydroponics plus fishing
-/// at the published rates, counting only watches that fall outside Florida night.
+/// Scale renewable food so staffed daytime harvest covers the supplement share
+/// of the fallback diet. The weekly tender brings the rest. `unscaled_kg_per_day`
+/// is hydroponics plus fishing at the published rates, counting only watches
+/// that fall outside Florida night.
 pub fn food_plant_scale(unscaled_kg_per_day: f64) -> f64 {
-    let daily = POPULATION as f64 * FOOD_FALLBACK_KG_PER_PERSON_DAY;
+    let daily = crate::economy::supplement_kg_per_day();
     (daily / unscaled_kg_per_day.max(1e-6) * FOOD_PLANT_MARGIN).max(1.0)
 }
 

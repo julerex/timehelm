@@ -132,6 +132,23 @@ fn nth_weekday(year: i32, month: u32, weekday: chrono::Weekday, nth: u32) -> Opt
     chrono::NaiveDate::from_ymd_opt(year, month, day).map(|date| date.day())
 }
 
+/// Florida civil day index. Unix day 0 is 1970-01-01 in UTC; this is the local date.
+pub fn florida_civil_day(unix: i64) -> i64 {
+    let local = unix + i64::from(florida_offset_seconds(unix));
+    local.div_euclid(86_400)
+}
+
+/// 0 = Monday through 6 = Sunday, Florida civil time. 1970-01-01 was a Thursday.
+pub fn florida_weekday_monday0(unix: i64) -> u32 {
+    (florida_civil_day(unix) + 3).rem_euclid(7) as u32
+}
+
+/// Florida civil day index of the Monday that starts this local week.
+pub fn florida_week_monday(unix: i64) -> i64 {
+    let day = florida_civil_day(unix);
+    day - i64::from(florida_weekday_monday0(unix))
+}
+
 /// Unix seconds at a Florida civil minute. Used by tests that need local midnight.
 pub fn unix_at_florida_minute(year: i32, month: u32, day: u32, minute_of_day: u32) -> Option<i64> {
     let hour = minute_of_day / 60;
@@ -212,5 +229,15 @@ mod tests {
         assert_eq!(florida_daylight(noon), 1.0);
         assert!(florida_sun_elevation_deg(noon) > 50.0);
         assert!(florida_sun_elevation_deg(late) < 0.0);
+    }
+
+    #[test]
+    fn florida_week_starts_on_monday() {
+        let monday = unix_at_florida_minute(2026, 12, 28, 8 * 60).expect("monday");
+        let sunday = unix_at_florida_minute(2026, 12, 27, 23 * 60).expect("sunday");
+        assert_eq!(florida_weekday_monday0(monday), 0);
+        assert_eq!(florida_weekday_monday0(sunday), 6);
+        assert_eq!(florida_week_monday(monday), florida_civil_day(monday));
+        assert_eq!(florida_week_monday(sunday), florida_civil_day(monday) - 7);
     }
 }

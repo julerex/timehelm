@@ -9,9 +9,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
+use crate::economy::{
+    daily_revenue_usd, daily_wages_usd, hotel_quality, is_tender_arrival, lng_room_kg,
+    opening_food_kg, tender_invoice_usd, weekly_tender_order, HotelEconomy,
+};
 use crate::fittings::{cabin_fittings, FittingKind};
 use crate::florida::{
-    florida_minute_of_day, is_night_minute, CREW_COUNT, POPULATION, SLEEPERS_PER_BERTH,
+    florida_civil_day, florida_minute_of_day, florida_week_monday, is_night_minute, CREW_COUNT,
+    POPULATION, SLEEPERS_PER_BERTH,
 };
 use crate::geom::{polygon_centroid, shared_edge_span, EdgeSpan};
 use crate::hull::point_in_polygon;
@@ -64,6 +69,8 @@ pub struct World {
     pub power: PowerReport,
     #[serde(default)]
     pub support: SupportPlant,
+    #[serde(default)]
+    pub economy: HotelEconomy,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -246,6 +253,7 @@ impl World {
             next_job_id: 1,
             power: PowerReport::default(),
             support: SupportPlant::default(),
+            economy: HotelEconomy::open(last_tick_unix),
         };
         world.crops = world
             .rooms
@@ -260,6 +268,7 @@ impl World {
         world.crew = muster(&world);
         world.endow();
         world.hydrate_support();
+        world.hydrate_economy();
         Ok(world)
     }
 
@@ -272,6 +281,11 @@ impl World {
         if self.total(Good::LngKg) <= 0.0 {
             self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
         }
+    }
+
+    /// Seed the hotel account for a save that predates cash and the weekly tender.
+    pub fn hydrate_economy(&mut self) {
+        self.economy.hydrate(self.last_tick_unix);
     }
 
     /// Replace the roster with the current 10,000-person muster, keeping rooms and stocks.
@@ -314,6 +328,7 @@ impl World {
         self.tick_hydro(minute, hydro_fraction);
         self.tick_fishing(minute);
         self.tick_wear(minute);
+        self.tick_economy(minute);
         self.tick_movement(minute);
     }
 
@@ -361,16 +376,17 @@ impl World {
 
     fn endow(&mut self) {
         let scale = POPULATION as f64 / CREW_COUNT as f64;
-        self.deposit(RoomKind::DryStore, Good::FlourKg, 2000.0 * scale);
-        self.deposit(RoomKind::DryStore, Good::SaltKg, 50.0 * scale);
-        self.deposit(RoomKind::DryStore, Good::YeastKg, 20.0 * scale);
+        let food = opening_food_kg();
+        self.deposit(RoomKind::DryStore, Good::FlourKg, food.flour);
+        self.deposit(RoomKind::DryStore, Good::SaltKg, food.salt);
+        self.deposit(RoomKind::DryStore, Good::YeastKg, food.yeast);
         self.deposit(RoomKind::DryStore, Good::FibreKg, 250.0);
-        self.deposit(RoomKind::Bakery, Good::BreadKg, 120.0 * scale);
-        self.deposit(RoomKind::ColdStore, Good::VegetablesKg, 2000.0 * scale);
-        self.deposit(RoomKind::ColdStore, Good::FishKg, 600.0 * scale);
+        self.deposit(RoomKind::Bakery, Good::BreadKg, food.bread);
+        self.deposit(RoomKind::ColdStore, Good::VegetablesKg, food.vegetables);
+        self.deposit(RoomKind::ColdStore, Good::FishKg, food.fish);
         let messes = self.rooms_of(RoomKind::Mess);
         if !messes.is_empty() {
-            let share = 80.0 * scale / messes.len() as f64;
+            let share = food.meals / messes.len() as f64;
             for room_id in messes {
                 self.add_stock(room_id, Good::MealKg, share);
             }
@@ -383,7 +399,7 @@ impl World {
         self.deposit(RoomKind::MetalStore, Good::ScrapKg, 250.0);
         self.deposit(RoomKind::Sewing, Good::ClothKg, 100.0);
         self.deposit(RoomKind::Sewing, Good::GarmentKg, 400.0);
-        self.deposit(RoomKind::Clinic, Good::MedicalKg, 25.0 * scale);
+        self.deposit(RoomKind::Clinic, Good::MedicalKg, food.medical);
         self.deposit(
             RoomKind::Hydroponics,
             Good::NutrientKg,
@@ -1233,6 +1249,114 @@ impl World {
         }
     }
 
+    fn tick_economy(&mut self, minute: u32) {
+        self.hydrate_economy();
+        if minute == 0 {
+            self.settle_hotel_day();
+        }
+        if is_tender_arrival(self.last_tick_unix) {
+            self.receive_tender();
+        }
+        if self.food_days() < 3.0 && minute == 0 {
+            self.log_ship(
+                LifeEvent::StoresLow,
+                &format!(
+                    "food stores hold {:.2} days; the next tender is the weekly provisioning",
+                    self.food_days()
+                ),
+            );
+        }
+    }
+
+    fn settle_hotel_day(&mut self) {
+        let day = florida_civil_day(self.last_tick_unix);
+        if self.economy.last_payroll_day == day {
+            return;
+        }
+        let living_crew = self
+            .crew
+            .iter()
+            .filter(|crew| (crew.id as usize) < CREW_COUNT && is_alive(crew))
+            .count();
+        let living_passengers = self
+            .crew
+            .iter()
+            .filter(|crew| (crew.id as usize) >= CREW_COUNT && is_alive(crew))
+            .count();
+        let quality = hotel_quality(
+            self.food_days(),
+            self.water_days(),
+            self.support.emergency_online,
+        );
+        let revenue = daily_revenue_usd(living_passengers, quality);
+        let wages = daily_wages_usd(living_crew);
+        self.economy.cash_usd += revenue - wages;
+        self.economy.last_payroll_day = day;
+        self.log_ship(
+            LifeEvent::HotelSettled,
+            &format!(
+                "hotel day settled; revenue {revenue:.2} wages {wages:.2} cash {:.2} quality {quality:.3}",
+                self.economy.cash_usd
+            ),
+        );
+    }
+
+    fn receive_tender(&mut self) {
+        let week = florida_week_monday(self.last_tick_unix);
+        if self.economy.last_tender_week == week {
+            return;
+        }
+        let mut order = weekly_tender_order();
+        if let Some(lng) = order.iter_mut().find(|line| line.good == Good::LngKg) {
+            lng.qty = lng.qty.min(lng_room_kg(self.total(Good::LngKg)));
+        }
+        let invoice = tender_invoice_usd(&order);
+        let paid = if invoice <= 1e-9 {
+            1.0
+        } else if self.economy.cash_usd <= 0.0 {
+            0.0
+        } else {
+            (self.economy.cash_usd / invoice).clamp(0.0, 1.0)
+        };
+        let spend = invoice * paid;
+        self.economy.cash_usd -= spend;
+        let mut food_kg = 0.0;
+        for line in order {
+            let qty = line.qty * paid;
+            if qty <= 0.0 {
+                continue;
+            }
+            self.deposit(tender_room(line.good), line.good, qty);
+            if matches!(
+                line.good,
+                Good::VegetablesKg | Good::FishKg | Good::FlourKg | Good::BreadKg
+            ) {
+                food_kg += qty;
+            }
+        }
+        self.economy.last_tender_week = week;
+        self.log_ship(
+            LifeEvent::TenderArrived,
+            &format!(
+                "weekly tender delivered {food_kg:.1} kg of food at paid fraction {paid:.3}; cash {:.2}",
+                self.economy.cash_usd
+            ),
+        );
+    }
+
+    fn food_days(&self) -> f64 {
+        let edible = self.total(Good::MealKg)
+            + self.total(Good::BreadKg)
+            + self.total(Good::VegetablesKg)
+            + self.total(Good::FishKg);
+        edible / (self.crew.len().max(1) as f64 * crate::support::FOOD_KG_PER_PERSON_DAY)
+    }
+
+    fn water_days(&self) -> f64 {
+        self.total(Good::WaterL)
+            / (self.crew.len().max(1) as f64 * crate::support::water_l_per_person_day())
+    }
+
     fn tick_movement(&mut self, minute: u32) {
         let living = self.living_by_room();
         let social = self.social_rooms();
@@ -1745,6 +1869,9 @@ enum LifeEvent {
     MealsExhausted,
     WaterExhausted,
     MedicalExhausted,
+    TenderArrived,
+    HotelSettled,
+    StoresLow,
 }
 
 impl LifeEvent {
@@ -1764,6 +1891,9 @@ impl LifeEvent {
             LifeEvent::MealsExhausted => "meals_exhausted",
             LifeEvent::WaterExhausted => "water_exhausted",
             LifeEvent::MedicalExhausted => "medical_exhausted",
+            LifeEvent::TenderArrived => "tender_arrived",
+            LifeEvent::HotelSettled => "hotel_settled",
+            LifeEvent::StoresLow => "stores_low",
         }
     }
 
@@ -1777,7 +1907,34 @@ impl LifeEvent {
                 | LifeEvent::MealsExhausted
                 | LifeEvent::WaterExhausted
                 | LifeEvent::MedicalExhausted
+                | LifeEvent::StoresLow
         )
+    }
+}
+
+fn tender_room(good: Good) -> RoomKind {
+    match good {
+        Good::VegetablesKg | Good::FishKg => RoomKind::ColdStore,
+        Good::FlourKg | Good::SaltKg | Good::YeastKg | Good::FibreKg => RoomKind::DryStore,
+        Good::MedicalKg => RoomKind::Clinic,
+        Good::LngKg => RoomKind::FuelStore,
+        Good::WaterL
+        | Good::BreadKg
+        | Good::MealKg
+        | Good::ClothKg
+        | Good::GarmentKg
+        | Good::TimberKg
+        | Good::PlankKg
+        | Good::MetalKg
+        | Good::ScrapKg
+        | Good::ToolKg
+        | Good::NutrientKg
+        | Good::CompostKg
+        | Good::SeawaterL
+        | Good::BrineL
+        | Good::WaterVaporKg
+        | Good::WastewaterL
+        | Good::ProcessLossKg => RoomKind::DryStore,
     }
 }
 
@@ -3583,7 +3740,7 @@ mod tests {
     }
 
     #[test]
-    fn renewable_food_feeds_ten_thousand_after_the_opening_stores() {
+    fn renewable_food_supplements_the_weekly_tender() {
         let world = World::generate(49, 1_700_000_000).expect("layout");
         let scale = world.food_plant_scale();
         let hydro: f64 = world
@@ -3606,13 +3763,21 @@ mod tests {
         );
         let fish = watch_hours * FISH_KG_PER_FISHER_DAY / 24.0;
         let daily_need = POPULATION as f64 * crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY;
+        const {
+            assert!(
+                crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY
+                    > crate::support::FOOD_KG_PER_PERSON_DAY
+            );
+        }
+        let supplement = crate::economy::supplement_kg_per_day();
         assert!(
-            crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY
-                > crate::support::FOOD_KG_PER_PERSON_DAY
+            (hydro + fish) * scale > supplement,
+            "scaled renewable food {} kg cannot cover the {supplement} kg supplement",
+            (hydro + fish) * scale
         );
         assert!(
-            (hydro + fish) * scale > daily_need,
-            "scaled renewable food {} kg cannot cover {daily_need} kg after bread is gone",
+            (hydro + fish) * scale < daily_need,
+            "scaled renewable food {} kg should stay a supplement beside the weekly tender",
             (hydro + fish) * scale
         );
         let meal = recipe(RecipeId::CookMeal)
@@ -4608,6 +4773,17 @@ mod tests {
         assert_eq!(goal_of(&world, &world.crew[1], minute), head);
     }
 
+    fn freeze_food_stations(world: &mut World) {
+        world.jobs.clear();
+        for station in &mut world.stations {
+            station.recipe = None;
+        }
+        for crew in &mut world.crew {
+            crew.hunger = 0.1;
+            crew.thirst = 0.1;
+        }
+    }
+
     fn on_watch(minute: u32) -> u32 {
         (1440 - minute % 1440) % 1440
     }
@@ -4964,6 +5140,166 @@ mod tests {
         panic!(
             "passenger stayed in room {} activity {:?}",
             world.crew[passenger].room_id, world.crew[passenger].activity
+        );
+    }
+
+    #[test]
+    fn weekly_tender_delivers_food_on_florida_monday_morning() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(61, start).expect("layout");
+        freeze_food_stations(&mut world);
+        let flour_before = world.total(Good::FlourKg);
+        let veg_before = world.total(Good::VegetablesKg);
+        let fish_before = world.total(Good::FishKg);
+        let cash_before = world.economy.cash_usd;
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        assert!(
+            world.total(Good::FlourKg) > flour_before + 1_000.0,
+            "tender flour {} from {flour_before}",
+            world.total(Good::FlourKg)
+        );
+        assert!(world.total(Good::VegetablesKg) > veg_before + 1_000.0);
+        assert!(world.total(Good::FishKg) > fish_before + 1_000.0);
+        assert!(world.economy.cash_usd < cash_before);
+        assert_eq!(
+            world.economy.last_tender_week,
+            crate::florida_week_monday(world.last_tick_unix)
+        );
+    }
+
+    #[test]
+    fn tender_does_not_deliver_food_on_tuesday_morning() {
+        let start =
+            crate::unix_at_florida_minute(2026, 12, 29, 7 * 60 + 59).expect("tuesday 07:59");
+        let mut world = World::generate(62, start).expect("layout");
+        freeze_food_stations(&mut world);
+        let flour_before = world.total(Good::FlourKg);
+        world.step();
+        assert!(!crate::is_tender_arrival(world.last_tick_unix));
+        assert!((world.total(Good::FlourKg) - flour_before).abs() < 1e-6);
+    }
+
+    #[test]
+    fn empty_cash_blocks_the_weekly_tender() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(63, start).expect("layout");
+        freeze_food_stations(&mut world);
+        world.economy.cash_usd = 0.0;
+        let flour_before = world.total(Good::FlourKg);
+        let veg_before = world.total(Good::VegetablesKg);
+        world.step();
+        assert!((world.total(Good::FlourKg) - flour_before).abs() < 1e-6);
+        assert!((world.total(Good::VegetablesKg) - veg_before).abs() < 1e-6);
+        assert!(world.economy.cash_usd <= 0.0);
+    }
+
+    #[test]
+    fn short_cash_buys_only_a_fraction_of_the_tender() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(64, start).expect("layout");
+        freeze_food_stations(&mut world);
+        let mut order = crate::weekly_tender_order();
+        if let Some(lng) = order.iter_mut().find(|line| line.good == Good::LngKg) {
+            lng.qty = lng
+                .qty
+                .min(crate::economy::lng_room_kg(world.total(Good::LngKg)));
+        }
+        let invoice = crate::economy::tender_invoice_usd(&order);
+        world.economy.cash_usd = invoice * 0.5;
+        let flour_before = world.total(Good::FlourKg);
+        let flour_order = order
+            .iter()
+            .find(|line| line.good == Good::FlourKg)
+            .expect("flour")
+            .qty;
+        world.step();
+        let delivered = world.total(Good::FlourKg) - flour_before;
+        assert!(
+            delivered > flour_order * 0.4 && delivered < flour_order * 0.55,
+            "partial tender delivered {delivered} kg flour from a {flour_order} kg order"
+        );
+        assert!(world.economy.cash_usd.abs() < 1.0);
+    }
+
+    #[test]
+    fn low_food_stores_cut_onboard_spend_and_hotel_quality() {
+        let start =
+            crate::unix_at_florida_minute(2026, 12, 26, 23 * 60 + 59).expect("saturday 23:59");
+        let mut world = World::generate(65, start).expect("layout");
+        world.stocks.retain(|stock| {
+            !matches!(
+                stock.good,
+                Good::MealKg | Good::BreadKg | Good::FishKg | Good::VegetablesKg
+            )
+        });
+        let cash_before = world.economy.cash_usd;
+        world.step();
+        assert_eq!(minute_of_day(world.last_tick_unix), 0);
+        let hungry_gain = world.economy.cash_usd - cash_before;
+
+        let mut fed = World::generate(66, start).expect("layout");
+        let fed_before = fed.economy.cash_usd;
+        fed.step();
+        let fed_gain = fed.economy.cash_usd - fed_before;
+        assert!(
+            hungry_gain < fed_gain,
+            "hungry hotel gained {hungry_gain}, fed hotel gained {fed_gain}"
+        );
+        assert!(world.food_days() < 3.0);
+        assert!(crate::hotel_quality(world.food_days(), world.water_days(), false) < 1.0);
+    }
+
+    #[test]
+    fn hydrate_economy_seeds_cash_on_a_save_that_predates_the_ledger() {
+        let mut world = World::generate(67, 1_700_000_000).expect("layout");
+        world.economy = HotelEconomy::default();
+        world.hydrate_economy();
+        assert!(world.economy.ready);
+        assert!((world.economy.cash_usd - crate::OPENING_CASH_USD).abs() < 1e-9);
+    }
+
+    #[test]
+    fn tender_bunkers_lng_when_the_tanks_have_room() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(68, start).expect("layout");
+        freeze_food_stations(&mut world);
+        world.stocks.retain(|stock| stock.good != Good::LngKg);
+        world.add_stock(
+            world.first_room(RoomKind::FuelStore).expect("fuel"),
+            Good::LngKg,
+            10_000.0,
+        );
+        world.step();
+        assert!(world.total(Good::LngKg) > 10_000.0);
+    }
+
+    #[test]
+    fn a_week_of_full_tenders_does_not_drain_the_lng_tanks() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(69, start).expect("layout");
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        let after_first = world.total(Good::LngKg);
+        let mut min_lng = after_first;
+        for _ in 0..(7 * 1440 - 1) {
+            world.step();
+            min_lng = min_lng.min(world.total(Good::LngKg));
+        }
+        assert!(
+            min_lng > 50_000.0,
+            "tanks fell to {min_lng:.1} kg before the next tender"
+        );
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        let after_second = world.total(Good::LngKg);
+        assert!(
+            after_second > LNG_ENDOWMENT_KG * 0.95,
+            "second tender left {after_second:.1} kg, tanks should refill"
+        );
+        assert!(
+            after_second + 1.0 >= after_first,
+            "LNG trended down from {after_first:.1} kg to {after_second:.1} kg"
         );
     }
 }
