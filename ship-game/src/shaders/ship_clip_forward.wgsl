@@ -113,7 +113,11 @@ fn daylight(albedo: vec3<f32>, world_pos: vec3<f32>, world_normal: vec3<f32>) ->
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let alpha = select(1.0, material.clip_data.y, in.world_position.z > material.clip_data.x);
+    // Discard, rather than fading alpha, so the opaque pipeline can write depth.
+    // Blend left every wall, door, and floor unsorted and able to punch through.
+    if (in.world_position.z > material.clip_data.x) {
+        discard;
+    }
     // Hull size in xy, paint tile in zw. Dividing by the hull and multiplying by hull/tile
     // repeats the planks in world metres.
     let uv = in.world_position.xy / material.plan_size.xy * (material.plan_size.xy / material.plan_size.zw);
@@ -121,11 +125,9 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let weight = deck_pattern_weight(in.world_normal.z);
 #ifdef VERTEX_COLORS
     let flat = in.color.rgb;
-    let opacity = in.color.a * alpha;
 #else
     let flat = vec3<f32>(1.0, 1.0, 1.0);
-    let opacity = alpha;
 #endif
     let albedo = mix(flat, flat * pat, weight);
-    return vec4<f32>(daylight(albedo, in.world_position.xyz, in.world_normal), opacity);
+    return vec4<f32>(daylight(albedo, in.world_position.xyz, in.world_normal), 1.0);
 }
