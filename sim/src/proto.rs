@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::command::{authorize, Command, Role, ViewOnly};
+use crate::economy::days_until_tender;
 use crate::florida::format_unix_florida;
 use crate::kinds::{Activity, Good, RoomKind};
 use crate::support::{water_l_per_person_day, FOOD_KG_PER_PERSON_DAY};
@@ -76,6 +77,10 @@ pub struct CommunityTotals {
     pub water_days: f64,
     pub power_supply_kwh: f64,
     pub power_demand_kwh: f64,
+    #[serde(default)]
+    pub cash_usd: f64,
+    #[serde(default)]
+    pub tender_days: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -188,6 +193,8 @@ impl World {
             water_days: water_l / (crew_n * water_l_per_person_day()),
             power_supply_kwh: self.power.supply_kwh,
             power_demand_kwh: self.power.demand_kwh,
+            cash_usd: self.economy.cash_usd,
+            tender_days: days_until_tender(self.last_tick_unix),
         }
     }
 }
