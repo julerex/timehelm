@@ -349,7 +349,7 @@ struct ShadowSun(Vec3);
 
 #[derive(Asset, TypePath, AsBindGroup, Clone)]
 struct ShipClipMaterial {
-    /// `.x` = world Z of the deck cut (m). `.y` = alpha for fragments above the cut.
+    /// `.x` = world Z of the deck cut (m). Fragments above it are discarded.
     #[uniform(0)]
     clip_data: Vec4,
     /// `.xyz` = world direction toward the sun. `.w` = [`SUN_DIFFUSE_GAIN`].
@@ -391,9 +391,12 @@ impl Material for ShipClipMaterial {
     }
 
     fn alpha_mode(&self) -> AlphaMode {
-        AlphaMode::Blend
+        CLIP_ALPHA_MODE
     }
 }
+
+/// Opaque so walls, doors, floors, and machinery write depth and stay put while the camera orbits.
+const CLIP_ALPHA_MODE: AlphaMode = AlphaMode::Opaque;
 
 pub fn run_app_3d() {
     App::new()
@@ -2980,6 +2983,25 @@ mod tests {
         assert!(lid_top < next_floor);
         assert!(lid_top < floor_top + SHELL_TOP_M);
         assert!(center > floor_top);
+    }
+
+    #[test]
+    fn clip_material_stays_opaque_and_shaders_discard_above_the_cut() {
+        assert_eq!(CLIP_ALPHA_MODE, AlphaMode::Opaque);
+        let forward = include_str!("shaders/ship_clip_forward.wgsl");
+        let prepass = include_str!("shaders/ship_clip_prepass.wgsl");
+        assert!(
+            forward.contains("discard"),
+            "forward clip shader must discard fragments above the cut"
+        );
+        assert!(
+            prepass.contains("discard"),
+            "prepass clip shader must discard fragments above the cut"
+        );
+        assert!(
+            !forward.contains("material.clip_data.y"),
+            "forward clip shader must not fade the cut with alpha"
+        );
     }
 
     #[test]
