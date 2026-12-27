@@ -5539,6 +5539,36 @@ mod tests {
     }
 
     #[test]
+    fn monday_tender_does_not_request_island_fish_and_ship_fishery_still_lands_catch() {
+        assert!(
+            crate::weekly_tender_order()
+                .iter()
+                .all(|line| line.good != Good::FishKg),
+            "Monday tender still orders fish the island cannot supply"
+        );
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(74, start).expect("layout");
+        freeze_food_stations(&mut world);
+        assert!(world.island.stores.fish_kg.abs() < 1e-9);
+        assert!(world.island.stock(Good::FishKg).abs() < 1e-9);
+        let fish_before = world.total(Good::FishKg);
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        assert!(world.island.stores.fish_kg.abs() < 1e-9);
+        assert!(
+            world.total(Good::FishKg) < fish_before + 100.0,
+            "tender added island fish: {} from {fish_before}",
+            world.total(Good::FishKg)
+        );
+
+        let caught = fish_caught(&world, 0.0, 1.0);
+        assert!(
+            caught > 0.0,
+            "ship fishery landed {caught} kg after the Monday tender"
+        );
+    }
+
+    #[test]
     fn hydrate_island_seeds_a_save_that_predates_the_island() {
         let mut world = World::generate(73, 1_700_000_000).expect("layout");
         world.island = crate::island::Island::default();

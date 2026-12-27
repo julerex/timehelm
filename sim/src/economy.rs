@@ -90,16 +90,13 @@ pub const WEEKLY_METAL_KG: f64 = 800.0;
 
 /// Weekly order sized for [`POPULATION`] people and seven days.
 /// The Monday boat loads these goods from the island, not from an outside market.
-pub fn weekly_tender_order() -> [TenderLine; 10] {
+/// Fish stays off this order: the island has no fishery, and the ship lands its own catch.
+pub fn weekly_tender_order() -> [TenderLine; 9] {
     let people = POPULATION as f64;
     [
         TenderLine {
             good: Good::VegetablesKg,
             qty: people * VEG_KG_PER_PERSON_DAY * 7.0,
-        },
-        TenderLine {
-            good: Good::FishKg,
-            qty: people * FISH_KG_PER_PERSON_DAY * 7.0,
         },
         TenderLine {
             good: Good::FlourKg,
@@ -298,13 +295,17 @@ mod tests {
             .find(|line| line.good == Good::VegetablesKg)
             .unwrap()
             .qty;
-        let fish = order
+        let flour = order
             .iter()
-            .find(|line| line.good == Good::FishKg)
+            .find(|line| line.good == Good::FlourKg)
             .unwrap()
             .qty;
         assert!((veg - 28_000.0).abs() < 1e-9);
-        assert!((fish - 17_500.0).abs() < 1e-9);
+        assert!((flour - 21_000.0).abs() < 1e-9);
+        assert!(
+            order.iter().all(|line| line.good != Good::FishKg),
+            "Monday tender must not order island fish"
+        );
         assert!(tender_invoice_usd(&order) > 100_000.0);
         let lng = order
             .iter()
@@ -316,7 +317,7 @@ mod tests {
             "weekly LNG {lng} kg should cover a staffed week"
         );
         assert!(lng <= LNG_ENDOWMENT_KG);
-        let food_kg = veg + fish;
+        let food_kg = veg + flour;
         let week_need = POPULATION as f64 * FOOD_FALLBACK_KG_PER_PERSON_DAY * 7.0;
         assert!(
             food_kg > week_need * (1.0 - FOOD_SUPPLEMENT_FRACTION),
