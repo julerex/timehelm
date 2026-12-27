@@ -67,7 +67,7 @@ The top bar shows the simulation clock in Florida time (`America/New_York`, EST 
 | `docs/bevy-plugins.md` | Bevy 0.18 plugins that fit the read-only WebGL2 viewer, and the ones that do not. |
 | `client/public/` | Pages and the built WASM viewer. |
 
-The repository is one Cargo workspace. `make test` and `make lint` cover `sim`, `server`, and `ship-game`.
+The repository is one Cargo workspace. `make test` and `make lint` cover `sim`, `server`, and `ship-game`. `make test` fails if the suite exceeds five minutes.
 
 ## Later
 
