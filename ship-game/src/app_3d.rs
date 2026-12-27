@@ -1665,10 +1665,12 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool) -> String {
     };
     let totals = &snapshot.totals;
     format!(
-        "{clock}  ·  {deck_name}  ·  {view}  ·  {} aboard  ·  food {:.0} d  ·  water {:.0} d  ·  power {:.2}/{:.2} kWh/min  ·  P plan  ·  H help  ·  G goto",
+        "{clock} · {deck_name} · {view} · {} aboard · food {:.0}d · water {:.0}d\n${:.0} · tender {:.1}d · power {:.0}/{:.0} kWh/min · P plan · H help · G goto",
         totals.crew,
         totals.food_days,
         totals.water_days,
+        totals.cash_usd,
+        totals.tender_days,
         snapshot.power.supply_kwh,
         snapshot.power.demand_kwh
     )

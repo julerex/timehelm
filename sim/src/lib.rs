@@ -6,6 +6,7 @@
 
 mod command;
 mod cores;
+mod economy;
 mod fittings;
 mod florida;
 mod geom;
@@ -20,10 +21,15 @@ mod zones;
 
 pub use command::{authorize, Command, Role, ViewOnly};
 pub use cores::{escalator_deck, Footprint, ESCALATOR, FWD_LAST_DECK};
+pub use economy::{
+    days_until_tender, hotel_quality, is_tender_arrival, weekly_tender_order, HotelEconomy,
+    TenderLine, FOOD_SUPPLEMENT_FRACTION, OPENING_CASH_USD, TENDER_MINUTE,
+};
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
 pub use florida::{
-    florida_daylight, florida_minute_of_day, florida_offset_seconds, florida_sun_azimuth_deg,
-    florida_sun_elevation_deg, format_unix_florida, is_florida_night, is_night_minute,
+    florida_civil_day, florida_daylight, florida_minute_of_day, florida_offset_seconds,
+    florida_sun_azimuth_deg, florida_sun_elevation_deg, florida_week_monday,
+    florida_weekday_monday0, format_unix_florida, is_florida_night, is_night_minute,
     unix_at_florida_minute, CREW_COUNT, NIGHT_END_MIN, NIGHT_START_MIN, POPULATION,
     SLEEPERS_PER_BERTH,
 };
