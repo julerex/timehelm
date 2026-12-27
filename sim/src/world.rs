@@ -5173,4 +5173,33 @@ mod tests {
         world.step();
         assert!(world.total(Good::LngKg) > 10_000.0);
     }
+
+    #[test]
+    fn a_week_of_full_tenders_does_not_drain_the_lng_tanks() {
+        let start = crate::unix_at_florida_minute(2026, 12, 28, 7 * 60 + 59).expect("monday 07:59");
+        let mut world = World::generate(69, start).expect("layout");
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        let after_first = world.total(Good::LngKg);
+        let mut min_lng = after_first;
+        for _ in 0..(7 * 1440 - 1) {
+            world.step();
+            min_lng = min_lng.min(world.total(Good::LngKg));
+        }
+        assert!(
+            min_lng > 50_000.0,
+            "tanks fell to {min_lng:.1} kg before the next tender"
+        );
+        world.step();
+        assert!(crate::is_tender_arrival(world.last_tick_unix));
+        let after_second = world.total(Good::LngKg);
+        assert!(
+            after_second > LNG_ENDOWMENT_KG * 0.95,
+            "second tender left {after_second:.1} kg, tanks should refill"
+        );
+        assert!(
+            after_second + 1.0 >= after_first,
+            "LNG trended down from {after_first:.1} kg to {after_second:.1} kg"
+        );
+    }
 }

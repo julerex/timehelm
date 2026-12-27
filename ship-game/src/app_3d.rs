@@ -650,7 +650,7 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(58.0),
+            top: Val::Px(88.0),
             left: Val::Px(12.0),
             padding: UiRect::all(Val::Px(12.0)),
             max_width: Val::Px(420.0),
@@ -674,7 +674,7 @@ fn spawn_hud(commands: &mut Commands, ui_camera: Entity) {
         .spawn((
             Node {
                 position_type: PositionType::Absolute,
-                top: Val::Px(72.0),
+                top: Val::Px(102.0),
                 left: Val::Percent(50.0),
                 margin: UiRect::left(Val::Px(-210.0)),
                 width: Val::Px(420.0),

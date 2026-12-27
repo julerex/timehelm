@@ -29,7 +29,9 @@ pub const TENDER_MINUTE: u32 = 8 * 60;
 /// Share of the fallback diet that staffed hydroponics and fishing still cover.
 pub const FOOD_SUPPLEMENT_FRACTION: f64 = 0.20;
 /// LNG the tender bunkers when the tanks have room, kilograms.
-pub const WEEKLY_LNG_KG: f64 = 420_000.0;
+/// A staffed week burns about 452 t. 520 t covers that week with a margin
+/// and still fits in the 614 t tanks.
+pub const WEEKLY_LNG_KG: f64 = 520_000.0;
 
 const VEG_KG_PER_PERSON_DAY: f64 = 0.40;
 const FISH_KG_PER_PERSON_DAY: f64 = 0.25;
@@ -286,6 +288,16 @@ mod tests {
         assert!((veg - 28_000.0).abs() < 1e-9);
         assert!((fish - 17_500.0).abs() < 1e-9);
         assert!(tender_invoice_usd(&order) > 100_000.0);
+        let lng = order
+            .iter()
+            .find(|line| line.good == Good::LngKg)
+            .unwrap()
+            .qty;
+        assert!(
+            lng > 452_000.0,
+            "weekly LNG {lng} kg should cover a staffed week"
+        );
+        assert!(lng <= LNG_ENDOWMENT_KG);
         let food_kg = veg + fish;
         let week_need = POPULATION as f64 * FOOD_FALLBACK_KG_PER_PERSON_DAY * 7.0;
         assert!(
