@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::command::{authorize, Command, Role, ViewOnly};
 use crate::economy::days_until_tender;
 use crate::florida::format_unix_florida;
+use crate::island::IslandView;
 use crate::kinds::{Activity, Good, RoomKind};
 use crate::support::{water_l_per_person_day, FOOD_KG_PER_PERSON_DAY};
 use crate::world::{PowerReport, World};
@@ -20,6 +21,8 @@ pub struct WorldSnapshot {
     pub stocks: Vec<StockView>,
     pub totals: CommunityTotals,
     pub power: PowerReport,
+    #[serde(default)]
+    pub island: Option<IslandView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -30,6 +33,8 @@ pub struct WorldDelta {
     pub stocks: Vec<StockView>,
     pub totals: CommunityTotals,
     pub power: PowerReport,
+    #[serde(default)]
+    pub island: Option<IslandView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -81,6 +86,10 @@ pub struct CommunityTotals {
     pub cash_usd: f64,
     #[serde(default)]
     pub tender_days: f64,
+    #[serde(default)]
+    pub island_living: u32,
+    #[serde(default)]
+    pub warehouse_iron_kg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,6 +143,7 @@ impl World {
             stocks: self.stock_views(),
             totals: self.totals(),
             power: self.power.clone(),
+            island: Some(self.island.view()),
         }
     }
 
@@ -145,6 +155,7 @@ impl World {
             stocks: self.stock_views(),
             totals: self.totals(),
             power: self.power.clone(),
+            island: Some(self.island.view()),
         }
     }
 
@@ -195,6 +206,8 @@ impl World {
             power_demand_kwh: self.power.demand_kwh,
             cash_usd: self.economy.cash_usd,
             tender_days: days_until_tender(self.last_tick_unix),
+            island_living: self.island.living,
+            warehouse_iron_kg: self.island.warehouse.iron_kg,
         }
     }
 }

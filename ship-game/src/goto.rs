@@ -84,6 +84,14 @@ pub fn locations_from_snapshot(snapshot: &WorldSnapshot) -> Vec<GotoLocation> {
             .unwrap_or_else(|| deck_label(room.deck as usize));
         room_location(room, deck_name)
     }));
+    locations.extend(
+        crate::island_view::island_goto_targets().map(|(name, target)| GotoLocation {
+            name: name.to_string(),
+            label: name.to_string(),
+            deck: 0,
+            target,
+        }),
+    );
     locations
 }
 
