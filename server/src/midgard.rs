@@ -35,6 +35,104 @@ pub async fn ensure_seeded(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Keep Midgard locations, inventory rooms, and crew berths aligned with the live ship.
+/// A layout change regenerates rooms; the books stay, and this rewrite follows the new ids.
+pub async fn sync_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
+    let seeded: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+        .fetch_optional(pool)
+        .await
+        .context("read midgard.party")?;
+    if seeded.is_none_or(|(count,)| count <= 0) {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+    for room in &world.rooms {
+        sqlx::query(
+            "INSERT INTO midgard.location (room_id, kind, name, deck)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (room_id) DO UPDATE
+               SET kind = EXCLUDED.kind,
+                   name = EXCLUDED.name,
+                   deck = EXCLUDED.deck",
+        )
+        .bind(room.id as i32)
+        .bind(enum_str(&room.kind))
+        .bind(&room.name)
+        .bind(i16::from(room.deck))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let live_ids: Vec<i32> = world.rooms.iter().map(|room| room.id as i32).collect();
+    sqlx::query("DELETE FROM midgard.inventory_balance WHERE NOT (room_id = ANY($1))")
+        .bind(&live_ids)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM midgard.location WHERE NOT (room_id = ANY($1))")
+        .bind(&live_ids)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM midgard.inventory_balance")
+        .execute(&mut *tx)
+        .await?;
+    for stock in &world.stocks {
+        if stock.qty <= 0.0 {
+            continue;
+        }
+        let good = enum_str(&stock.good);
+        let price: Option<(String,)> =
+            sqlx::query_as("SELECT mj_per_unit::text FROM midgard.price WHERE good = $1")
+                .bind(&good)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((price,)) = price else {
+            continue;
+        };
+        let mj_per_unit: f64 = price.parse().unwrap_or(0.0);
+        let valued = ((stock.qty * mj_per_unit) * 1_000_000.0).round() / 1_000_000.0;
+        sqlx::query(
+            "INSERT INTO midgard.inventory_balance (room_id, good, qty, valued_mj, updated_at_unix)
+             VALUES ($1, $2, $3, $4::numeric, $5)",
+        )
+        .bind(stock.room_id as i32)
+        .bind(&good)
+        .bind(stock.qty)
+        .bind(format!("{valued:.6}"))
+        .bind(world.last_tick_unix)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for crew in &world.crew {
+        sqlx::query(
+            "UPDATE midgard.relationship
+             SET room_id = $1, station_id = $2
+             WHERE kind = 'employed_by'
+               AND from_party_id = (SELECT id FROM midgard.party WHERE crew_id = $3)",
+        )
+        .bind(crew.room_id as i32)
+        .bind(crew.station_id.map(|id| id as i32))
+        .bind(crew.id as i32)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE midgard.relationship
+             SET room_id = $1
+             WHERE kind = 'berthed_in'
+               AND from_party_id = (SELECT id FROM midgard.party WHERE crew_id = $2)",
+        )
+        .bind(crew.berth_id as i32)
+        .bind(crew.id as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
 async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE midgard.books

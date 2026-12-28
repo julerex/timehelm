@@ -1,12 +1,16 @@
 //! Beds, toilets, and showers derived from a room's rectangle.
 //!
-//! Nothing is stored. A berth is the bed; a head is the toilet and the shower.
-//! The doorway hint pushes them off the door so the opening stays clear.
+//! Nothing is stored. A berth is the bed; a head is the toilet and the shower;
+//! an infirmary ward holds five hospital beds. The doorway hint pushes them off
+//! the door so the opening stays clear.
 
 use crate::geom::polygon_centroid;
 use crate::hull::point_in_polygon;
 use crate::kinds::RoomKind;
 use glam::Vec2;
+
+/// Hospital beds in one infirmary ward.
+pub const BEDS_PER_WARD: usize = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FittingKind {
@@ -24,7 +28,7 @@ pub struct Fitting {
     pub facing: [f32; 2],
 }
 
-/// What a room shows on the plan. Empty for every kind except berth and head.
+/// What a room shows on the plan. Empty for every kind except berth, head, and infirmary.
 pub fn cabin_fittings(
     kind: RoomKind,
     polygon: &[[f32; 2]],
@@ -33,6 +37,7 @@ pub fn cabin_fittings(
     match kind {
         RoomKind::Berth => vec![bed(polygon, doorway)],
         RoomKind::Head => head(polygon, doorway),
+        RoomKind::Infirmary => ward_beds(polygon, doorway),
         RoomKind::Corridor
         | RoomKind::Stair
         | RoomKind::Hydroponics
@@ -54,7 +59,10 @@ pub fn cabin_fittings(
         | RoomKind::TimberStore
         | RoomKind::MetalStore
         | RoomKind::Clinic
-        | RoomKind::Infirmary
+        | RoomKind::Emergency
+        | RoomKind::OperatingTheatre
+        | RoomKind::Pathology
+        | RoomKind::Radiography
         | RoomKind::Engineering
         | RoomKind::Electrical
         | RoomKind::FuelStore
@@ -67,6 +75,7 @@ pub fn contents_label(kind: RoomKind) -> &'static str {
     match kind {
         RoomKind::Berth => "bed",
         RoomKind::Head => "toilet and shower",
+        RoomKind::Infirmary => "five hospital beds",
         RoomKind::Corridor
         | RoomKind::Stair
         | RoomKind::Hydroponics
@@ -88,7 +97,10 @@ pub fn contents_label(kind: RoomKind) -> &'static str {
         | RoomKind::TimberStore
         | RoomKind::MetalStore
         | RoomKind::Clinic
-        | RoomKind::Infirmary
+        | RoomKind::Emergency
+        | RoomKind::OperatingTheatre
+        | RoomKind::Pathology
+        | RoomKind::Radiography
         | RoomKind::Engineering
         | RoomKind::Electrical
         | RoomKind::FuelStore
@@ -123,6 +135,49 @@ fn bed(polygon: &[[f32; 2]], doorway: Option<[f32; 2]>) -> Fitting {
         half: half_for(facing, 1.08, 0.76),
         facing: [facing.0, facing.1],
     }
+}
+
+fn ward_beds(polygon: &[[f32; 2]], doorway: Option<[f32; 2]>) -> Vec<Fitting> {
+    let (cx, cy) = polygon_centroid(polygon);
+    let (x0, y0, x1, y1) = bounds(polygon);
+    let along_x = (x1 - x0) >= (y1 - y0);
+    let facing = if along_x {
+        let door_y = doorway.map(|door| door[1]).unwrap_or(cy);
+        if door_y >= cy {
+            (0.0, -1.0)
+        } else {
+            (0.0, 1.0)
+        }
+    } else {
+        let door_x = doorway.map(|door| door[0]).unwrap_or(cx);
+        if door_x >= cx {
+            (-1.0, 0.0)
+        } else {
+            (1.0, 0.0)
+        }
+    };
+    let half = half_for(facing, 0.95, 0.62);
+    let span = if along_x { x1 - x0 } else { y1 - y0 };
+    let margin = half[0].max(half[1]) + 0.2;
+    let usable = (span - margin * 2.0).max(1.4);
+    let spacing = usable / (BEDS_PER_WARD as f32 - 1.0);
+    let start = -((BEDS_PER_WARD as f32 - 1.0) * 0.5) * spacing;
+    (0..BEDS_PER_WARD)
+        .map(|index| {
+            let offset = start + index as f32 * spacing;
+            let center = if along_x {
+                [cx + offset, cy]
+            } else {
+                [cx, cy + offset]
+            };
+            Fitting {
+                kind: FittingKind::Bed,
+                center,
+                half,
+                facing: [facing.0, facing.1],
+            }
+        })
+        .collect()
 }
 
 fn head(polygon: &[[f32; 2]], doorway: Option<[f32; 2]>) -> Vec<Fitting> {

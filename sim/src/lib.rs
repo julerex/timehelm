@@ -28,7 +28,9 @@ pub use economy::{
     TenderLine, FOOD_SUPPLEMENT_FRACTION, OPENING_CASH_USD, TENDER_MINUTE, WEEKLY_METAL_KG,
     WEEKLY_TIMBER_KG,
 };
-pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
+pub use fittings::{
+    cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind, BEDS_PER_WARD,
+};
 pub use florida::{
     florida_civil_day, florida_daylight, florida_minute_of_day, florida_offset_seconds,
     florida_sun_azimuth_deg, florida_sun_elevation_deg, florida_week_monday,

@@ -69,6 +69,10 @@ fn furnish(parts: &mut Parts, room: &RoomView) {
         RoomKind::Restaurant | RoomKind::Mess => dining(parts, room, rect),
         RoomKind::Hydroponics => trees(parts, rect),
         RoomKind::Corridor => corridor_venue(parts, room, rect),
+        RoomKind::Clinic | RoomKind::Emergency => clinic_bay(parts, rect),
+        RoomKind::OperatingTheatre => theatre(parts, rect),
+        RoomKind::Pathology => pathology(parts, rect),
+        RoomKind::Radiography => radiography(parts, room, rect),
         RoomKind::Stair
         | RoomKind::Berth
         | RoomKind::Head
@@ -79,7 +83,6 @@ fn furnish(parts: &mut Parts, room: &RoomView) {
         | RoomKind::WaterStore
         | RoomKind::TimberStore
         | RoomKind::MetalStore
-        | RoomKind::Clinic
         | RoomKind::Infirmary
         | RoomKind::Bridge => {}
     }
@@ -411,6 +414,60 @@ fn lifeboats(parts: &mut Parts) {
             2.25,
             DAVIT,
         );
+    }
+}
+
+fn clinic_bay(parts: &mut Parts, rect: [f32; 4]) {
+    let [cx, cy] = center(rect);
+    block(parts, [cx, cy], [2.2, 0.9], 0.0, 0.55, CLOTH);
+    block(parts, [cx - 2.4, cy + 1.6], [0.7, 0.7], 0.0, 0.85, WASHER);
+    block(
+        parts,
+        [rect[0] + 1.4, rect[1] + 1.4],
+        [1.6, 0.5],
+        0.7,
+        1.15,
+        STEEL,
+    );
+}
+
+fn theatre(parts: &mut Parts, rect: [f32; 4]) {
+    let [cx, cy] = center(rect);
+    block(parts, [cx, cy], [2.4, 0.85], 0.0, 0.72, STEEL);
+    block(parts, [cx, cy], [2.1, 0.7], 0.72, 0.82, CLOTH);
+    block(parts, [cx, cy + 1.5], [0.35, 0.35], 1.6, 2.15, WASHER);
+    block(parts, [rect[2] - 1.5, cy], [0.8, 1.4], 0.0, 1.35, STEEL);
+}
+
+fn pathology(parts: &mut Parts, rect: [f32; 4]) {
+    bench_row(parts, inset(rect, 1.2, 1.0), CLOTH, 1.8, 0.7);
+    let [cx, cy] = center(rect);
+    block(parts, [cx, cy], [0.55, 0.55], 0.78, 1.25, DRUM);
+    block(parts, [cx + 1.4, cy], [0.4, 0.4], 0.78, 1.05, STEEL);
+}
+
+fn radiography(parts: &mut Parts, room: &RoomView, rect: [f32; 4]) {
+    let [cx, cy] = center(rect);
+    match room.name.as_str() {
+        "MRI" => {
+            block(parts, [cx, cy], [2.6, 2.6], 0.0, 1.9, STEEL);
+            block(parts, [cx, cy], [1.3, 1.3], 0.35, 1.55, WASHER);
+            block(parts, [cx + 2.2, cy], [1.8, 0.7], 0.0, 0.55, CLOTH);
+        }
+        "CT" => {
+            block(parts, [cx, cy], [2.2, 2.2], 0.0, 1.7, STEEL);
+            block(parts, [cx, cy], [1.1, 1.1], 0.4, 1.35, DRUM);
+            block(parts, [cx + 2.0, cy], [1.7, 0.7], 0.0, 0.55, CLOTH);
+        }
+        "Ultrasound" => {
+            block(parts, [cx, cy], [1.9, 0.75], 0.0, 0.55, CLOTH);
+            block(parts, [cx + 1.3, cy + 0.8], [0.55, 0.4], 0.7, 1.25, STEEL);
+        }
+        _ => {
+            block(parts, [cx, cy], [1.9, 0.75], 0.0, 0.55, CLOTH);
+            block(parts, [cx, cy + 1.3], [0.25, 1.6], 0.9, 2.05, STEEL);
+            block(parts, [cx, cy + 1.3], [0.7, 0.45], 1.85, 2.15, WASHER);
+        }
     }
 }
 

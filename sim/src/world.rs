@@ -413,6 +413,31 @@ impl World {
         best.map(|(_, id)| id).or_else(|| self.first_room(kind))
     }
 
+    /// Nearest clinic or emergency centre. A tie keeps the lower room id.
+    fn nearest_treatment_from(&self, distances: &[u16]) -> Option<u32> {
+        let mut best: Option<(u32, u32)> = None;
+        for room in &self.rooms {
+            if !room.kind.treats_patients() {
+                continue;
+            }
+            let Some(distance) = hop_of(distances, room.id) else {
+                continue;
+            };
+            let closer = best.is_none_or(|(best_distance, best_id)| {
+                distance < best_distance || (distance == best_distance && room.id < best_id)
+            });
+            if closer {
+                best = Some((distance, room.id));
+            }
+        }
+        best.map(|(_, id)| id).or_else(|| {
+            self.rooms
+                .iter()
+                .find(|room| room.kind.treats_patients())
+                .map(|room| room.id)
+        })
+    }
+
     fn endow(&mut self) {
         let scale = POPULATION as f64 / CREW_COUNT as f64;
         let food = opening_food_kg();
@@ -586,7 +611,7 @@ impl World {
                     (companionship_before + 1.0 / 1440.0).min(1.5)
                 };
             }
-            if working_now(crew.station_id, crew.watch_offset_min, minute) {
+            if on_duty(crew, minute) {
                 crew.fatigue = (crew.fatigue + 1.0 / 480.0 + heat_fatigue(cabin_temp_c)).min(1.0);
                 if crew.activity != Activity::Eating && crew.activity != Activity::Treating {
                     crew.activity = Activity::Working;
@@ -725,7 +750,7 @@ impl World {
             let in_clinic = self
                 .rooms
                 .get(room_id as usize)
-                .is_some_and(|room| room.kind == RoomKind::Clinic);
+                .is_some_and(|room| room.kind.treats_patients());
             if !in_clinic
                 || health_before <= 0.0
                 || health_before >= 0.55
@@ -1541,7 +1566,7 @@ impl World {
     ) -> u32 {
         let distances = hops.distances(adj, crew.room_id);
         if crew.health < 0.55 {
-            if let Some(room_id) = self.nearest_room_from(distances, RoomKind::Clinic) {
+            if let Some(room_id) = self.nearest_treatment_from(distances) {
                 return room_id;
             }
         }
@@ -1558,15 +1583,18 @@ impl World {
                 return room_id;
             }
         }
-        if is_night_minute(minute) {
+        if is_night_minute(minute) && crew.department != Department::Clinic {
             return crew.berth_id;
         }
-        if working_now(crew.station_id, crew.watch_offset_min, minute) {
+        if on_duty(crew, minute) {
             if let Some(station_id) = crew.station_id {
                 if let Some(station) = self.stations.get(station_id as usize) {
                     return station.room_id;
                 }
             }
+        }
+        if is_night_minute(minute) {
+            return crew.berth_id;
         }
         if crew.fatigue > 0.6 {
             let in_head = self
@@ -1731,7 +1759,7 @@ impl World {
         let Some(crew) = self.crew.get(index) else {
             return false;
         };
-        if working_now(crew.station_id, crew.watch_offset_min, minute)
+        if on_duty(crew, minute)
             || crew.activity == Activity::Eating
             || crew.activity == Activity::Treating
         {
@@ -2041,7 +2069,7 @@ impl World {
             crew.room_id == room_id
                 && crew.health > 0.0
                 && crew.skill == Skill::Medicine
-                && working_now(crew.station_id, crew.watch_offset_min, minute)
+                && on_duty(crew, minute)
         })
     }
 
@@ -2348,6 +2376,17 @@ pub fn on_shift(offset_min: u32, minute_of_day: u32) -> bool {
 /// On duty only with a station, outside Florida night, and inside the 8-hour watch.
 fn working_now(station_id: Option<u32>, offset_min: u32, minute_of_day: u32) -> bool {
     station_id.is_some() && !is_night_minute(minute_of_day) && on_shift(offset_min, minute_of_day)
+}
+
+/// Clinic watches keep the hospital open through Florida night.
+fn on_duty(crew: &CrewMember, minute_of_day: u32) -> bool {
+    if crew.department == Department::Clinic {
+        crew.station_id.is_some()
+            && crew.health > 0.0
+            && on_shift(crew.watch_offset_min, minute_of_day)
+    } else {
+        working_now(crew.station_id, crew.watch_offset_min, minute_of_day)
+    }
 }
 
 fn point_key(point: (f32, f32)) -> (i32, i32) {
@@ -3049,7 +3088,12 @@ fn department_for(kind: RoomKind) -> Department {
         RoomKind::Restaurant | RoomKind::Mess => Department::Service,
         RoomKind::Hydroponics => Department::Hydroponics,
         RoomKind::Fishing => Department::Fishing,
-        RoomKind::Clinic | RoomKind::Infirmary => Department::Clinic,
+        RoomKind::Clinic
+        | RoomKind::Infirmary
+        | RoomKind::Emergency
+        | RoomKind::OperatingTheatre
+        | RoomKind::Pathology
+        | RoomKind::Radiography => Department::Clinic,
         RoomKind::Carpentry => Department::Carpentry,
         RoomKind::Metalwork => Department::Metalwork,
         RoomKind::Sewing => Department::Sewing,
@@ -3612,6 +3656,81 @@ mod tests {
         world.step();
         assert!((world.crew[0].health - 0.4).abs() < 1e-12);
         assert!((world.total(Good::MedicalKg) - held).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hospital_deck_holds_the_wards_and_treats_at_night() {
+        let mut world = World::generate(31, 1_700_000_000).expect("layout");
+        assert_eq!(
+            world
+                .rooms
+                .iter()
+                .filter(|room| room.kind == RoomKind::OperatingTheatre)
+                .count(),
+            5
+        );
+        assert!(world
+            .rooms
+            .iter()
+            .any(|room| room.deck == 3 && room.name == "Emergency Centre"));
+        assert!(world
+            .rooms
+            .iter()
+            .any(|room| room.deck == 3 && room.name == "Pathology lab"));
+        for name in ["X-ray", "Ultrasound", "MRI"] {
+            assert!(
+                world
+                    .rooms
+                    .iter()
+                    .any(|room| room.deck == 3 && room.name == name),
+                "{name} missing"
+            );
+        }
+        let beds: usize = world
+            .rooms
+            .iter()
+            .filter(|room| room.kind == RoomKind::Infirmary)
+            .map(|room| {
+                cabin_fittings(room.kind, &room.polygon, None)
+                    .iter()
+                    .filter(|fitting| fitting.kind == FittingKind::Bed)
+                    .count()
+            })
+            .sum();
+        assert_eq!(beds, 100);
+        let berths = world
+            .rooms
+            .iter()
+            .filter(|room| room.kind == RoomKind::Berth)
+            .count();
+        assert!(
+            berths * crate::SLEEPERS_PER_BERTH >= crate::POPULATION,
+            "berths {berths} cannot sleep the ship"
+        );
+
+        let night = crate::unix_at_florida_minute(2026, 12, 28, 2 * 60).expect("florida night");
+        world.last_tick_unix = night - crate::STEP_SECONDS;
+        let emergency = world
+            .rooms
+            .iter()
+            .find(|room| room.name == "Emergency Centre")
+            .map(|room| room.id)
+            .expect("emergency");
+        let medic = world
+            .crew
+            .iter()
+            .position(|crew| crew.skill == Skill::Medicine)
+            .expect("medic");
+        world.stocks.retain(|stock| stock.good != Good::MedicalKg);
+        world.add_stock(emergency, Good::MedicalKg, 1.0);
+        seat(&mut world, emergency, &[0, medic]);
+        watch(&mut world, medic, true);
+        world.crew[0].hunger = 0.0;
+        world.crew[0].thirst = 0.0;
+        world.crew[0].health = 0.5;
+        world.step();
+        assert!((world.crew[0].health - 0.55).abs() < 1e-12);
+        assert!((world.total(Good::MedicalKg) - 0.98).abs() < 1e-9);
     }
 
     #[test]
@@ -4692,6 +4811,18 @@ mod tests {
                         room.name
                     );
                 }
+                RoomKind::Infirmary => {
+                    assert!(doorway.is_some(), "{} has no door", room.name);
+                    assert_eq!(
+                        fittings
+                            .iter()
+                            .filter(|fitting| fitting.kind == FittingKind::Bed)
+                            .count(),
+                        crate::BEDS_PER_WARD,
+                        "{}",
+                        room.name
+                    );
+                }
                 RoomKind::Head => {
                     heads += 1;
                     assert!(doorway.is_some(), "{} has no door", room.name);
@@ -4742,7 +4873,10 @@ mod tests {
                 | RoomKind::TimberStore
                 | RoomKind::MetalStore
                 | RoomKind::Clinic
-                | RoomKind::Infirmary
+                | RoomKind::Emergency
+                | RoomKind::OperatingTheatre
+                | RoomKind::Pathology
+                | RoomKind::Radiography
                 | RoomKind::Engineering
                 | RoomKind::Electrical
                 | RoomKind::FuelStore
@@ -5576,12 +5710,22 @@ mod tests {
             .iter()
             .filter(|crew| crew.health > 0.0 && crew.room_id == crew.berth_id)
             .count();
-        assert_eq!(in_berth, POPULATION);
-        assert_eq!(sleeping, POPULATION);
-        assert!(world
+        let clinic_on_duty = world
             .crew
             .iter()
-            .all(|crew| crew.activity != Activity::Working));
+            .filter(|crew| crew.health > 0.0 && on_duty(crew, minute_of_day(world.last_tick_unix)))
+            .count();
+        assert_eq!(in_berth, POPULATION - clinic_on_duty);
+        assert_eq!(sleeping, POPULATION - clinic_on_duty);
+        assert!(world.crew.iter().all(|crew| {
+            crew.activity != Activity::Working
+                || (crew.department == Department::Clinic
+                    && on_duty(crew, minute_of_day(world.last_tick_unix)))
+        }));
+        assert!(
+            clinic_on_duty > 0,
+            "the emergency centre keeps a night watch"
+        );
     }
 
     #[test]

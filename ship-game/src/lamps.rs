@@ -64,6 +64,10 @@ fn lit_room(kind: RoomKind) -> bool {
         | RoomKind::MetalStore
         | RoomKind::Clinic
         | RoomKind::Infirmary
+        | RoomKind::Emergency
+        | RoomKind::OperatingTheatre
+        | RoomKind::Pathology
+        | RoomKind::Radiography
         | RoomKind::Engineering
         | RoomKind::Electrical
         | RoomKind::FuelStore
