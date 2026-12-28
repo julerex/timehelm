@@ -90,6 +90,16 @@ pub struct CommunityTotals {
     pub island_living: u32,
     #[serde(default)]
     pub warehouse_iron_kg: f64,
+    #[serde(default)]
+    pub cabin_temp_c: f64,
+    #[serde(default)]
+    pub wastewater_l: f64,
+    #[serde(default)]
+    pub scarcity_index: f64,
+    #[serde(default)]
+    pub labor_hours: f64,
+    #[serde(default)]
+    pub lng_kg: f64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -208,6 +218,19 @@ impl World {
             tender_days: days_until_tender(self.last_tick_unix),
             island_living: self.island.living,
             warehouse_iron_kg: self.island.warehouse.iron_kg,
+            cabin_temp_c: self.support.cabin_temp_c,
+            wastewater_l: self.total(Good::WastewaterL),
+            scarcity_index: if self.support.scarcity_index > 0.0 {
+                self.support.scarcity_index
+            } else {
+                1.0
+            },
+            labor_hours: if self.support.labor_hours_yesterday > 0.0 {
+                self.support.labor_hours_yesterday
+            } else {
+                self.support.labor_minutes_today / 60.0
+            },
+            lng_kg: self.total(Good::LngKg),
         }
     }
 }

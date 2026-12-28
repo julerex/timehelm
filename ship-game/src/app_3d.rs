@@ -1742,7 +1742,7 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool, target: Vec3) -> Strin
     };
     let totals = &snapshot.totals;
     format!(
-        "{clock} · {place} · {view} · {} aboard · {} island · food {:.0}d · water {:.0}d\n${:.0} · tender {:.1}d · iron {:.0} kg · power {:.0}/{:.0} kWh/min · P plan · H help · G goto",
+        "{clock} · {place} · {view} · {} aboard · {} island · food {:.0}d · water {:.0}d\n${:.0} · tender {:.1}d · iron {:.0} kg · power {:.0}/{:.0} kWh/min · {:.1}°C · waste {:.0} L · scarce {:.2} · labor {:.0}h · LNG {:.0} kg · P plan · H help · G goto",
         totals.crew,
         totals.island_living,
         totals.food_days,
@@ -1751,7 +1751,12 @@ fn status_line(live: &LiveWorld, deck: usize, plan: bool, target: Vec3) -> Strin
         totals.tender_days,
         totals.warehouse_iron_kg,
         snapshot.power.supply_kwh,
-        snapshot.power.demand_kwh
+        snapshot.power.demand_kwh,
+        totals.cabin_temp_c,
+        totals.wastewater_l,
+        totals.scarcity_index,
+        totals.labor_hours,
+        totals.lng_kg
     )
 }
 
