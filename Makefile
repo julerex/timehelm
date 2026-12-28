@@ -1,5 +1,8 @@
-.PHONY: dev build deploy install lint lint-server lint-ship lint-sim fmt test build-ship run-ship build-ship-native run-ship-native run-ship-native-gl run-ship-native-vulkan \
+.PHONY: dev build deploy install lint lint-server lint-ship lint-sim fmt test test-crates build-ship run-ship build-ship-native run-ship-native run-ship-native-gl run-ship-native-vulkan \
 	gh-check ci ci-list ci-here ci-watch ci-watch-here ci-view ci-log ci-status
+
+# The whole suite, including compile, must finish within five minutes.
+TEST_TIMEOUT ?= 300
 
 # Cursor sets ARGV0 to its binary path, which breaks cargo's proxy detection.
 CARGO = env -u ARGV0 cargo
@@ -87,6 +90,10 @@ fmt:
 	cd ship-game && $(CARGO) fmt
 
 test:
+	@command -v timeout >/dev/null 2>&1 || { echo >&2 "GNU timeout is required so make test cannot run past five minutes"; exit 1; }
+	timeout --foreground --kill-after=15s $(TEST_TIMEOUT) $(MAKE) --no-print-directory test-crates
+
+test-crates:
 	cd sim && $(CARGO) test
 	cd server && $(CARGO) test
 	cd ship-game && $(CARGO) test
