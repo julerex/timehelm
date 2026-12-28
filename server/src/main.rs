@@ -15,6 +15,7 @@ use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
 
 mod db;
+mod midgard;
 mod websocket;
 
 use db::{bootstrap_world, create_pool, save_world};

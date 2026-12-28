@@ -968,6 +968,7 @@ pub async fn bootstrap_world(pool: &PgPool) -> anyhow::Result<World> {
         );
     }
     save_world(pool, &world).await?;
+    crate::midgard::ensure_seeded(pool, &world).await?;
     Ok(world)
 }
 
