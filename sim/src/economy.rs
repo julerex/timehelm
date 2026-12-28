@@ -36,9 +36,9 @@ pub const WEEKLY_LNG_KG: f64 = 520_000.0;
 const VEG_KG_PER_PERSON_DAY: f64 = 0.40;
 const FISH_KG_PER_PERSON_DAY: f64 = 0.25;
 const FLOUR_KG_PER_PERSON_DAY: f64 = 0.30;
-const SALT_KG_PER_WEEK: f64 = 400.0;
-const YEAST_KG_PER_WEEK: f64 = 200.0;
-const MEDICAL_KG_PER_WEEK: f64 = 50.0;
+pub const SALT_KG_PER_WEEK: f64 = 400.0;
+pub const YEAST_KG_PER_WEEK: f64 = 200.0;
+pub const MEDICAL_KG_PER_WEEK: f64 = 50.0;
 const FIBRE_KG_PER_WEEK: f64 = 80.0;
 
 /// Wholesale price in dollars per kilogram or litre.
@@ -69,6 +69,10 @@ pub fn unit_price_usd(good: Good) -> f64 {
         | Good::WastewaterL
         | Good::ProcessLossKg => 0.0,
         Good::LngKg => 0.70,
+        Good::IronKg => 0.45,
+        Good::RareEarthKg => 40.00,
+        Good::CopperKg => 8.00,
+        Good::GraniteKg => 0.08,
     }
 }
 
@@ -79,17 +83,20 @@ pub struct TenderLine {
     pub qty: f64,
 }
 
+/// Weekly timber the island sawmill can spare, kilograms.
+pub const WEEKLY_TIMBER_KG: f64 = 1_500.0;
+/// Weekly metal the island foundry can spare after warehouse iron, kilograms.
+pub const WEEKLY_METAL_KG: f64 = 800.0;
+
 /// Weekly order sized for [`POPULATION`] people and seven days.
-pub fn weekly_tender_order() -> [TenderLine; 8] {
+/// The Monday boat loads these goods from the island, not from an outside market.
+/// Fish stays off this order: the island has no fishery, and the ship lands its own catch.
+pub fn weekly_tender_order() -> [TenderLine; 9] {
     let people = POPULATION as f64;
     [
         TenderLine {
             good: Good::VegetablesKg,
             qty: people * VEG_KG_PER_PERSON_DAY * 7.0,
-        },
-        TenderLine {
-            good: Good::FishKg,
-            qty: people * FISH_KG_PER_PERSON_DAY * 7.0,
         },
         TenderLine {
             good: Good::FlourKg,
@@ -114,6 +121,14 @@ pub fn weekly_tender_order() -> [TenderLine; 8] {
         TenderLine {
             good: Good::LngKg,
             qty: WEEKLY_LNG_KG,
+        },
+        TenderLine {
+            good: Good::TimberKg,
+            qty: WEEKLY_TIMBER_KG,
+        },
+        TenderLine {
+            good: Good::MetalKg,
+            qty: WEEKLY_METAL_KG,
         },
     ]
 }
@@ -280,13 +295,17 @@ mod tests {
             .find(|line| line.good == Good::VegetablesKg)
             .unwrap()
             .qty;
-        let fish = order
+        let flour = order
             .iter()
-            .find(|line| line.good == Good::FishKg)
+            .find(|line| line.good == Good::FlourKg)
             .unwrap()
             .qty;
         assert!((veg - 28_000.0).abs() < 1e-9);
-        assert!((fish - 17_500.0).abs() < 1e-9);
+        assert!((flour - 21_000.0).abs() < 1e-9);
+        assert!(
+            order.iter().all(|line| line.good != Good::FishKg),
+            "Monday tender must not order island fish"
+        );
         assert!(tender_invoice_usd(&order) > 100_000.0);
         let lng = order
             .iter()
@@ -298,7 +317,7 @@ mod tests {
             "weekly LNG {lng} kg should cover a staffed week"
         );
         assert!(lng <= LNG_ENDOWMENT_KG);
-        let food_kg = veg + fish;
+        let food_kg = veg + flour;
         let week_need = POPULATION as f64 * FOOD_FALLBACK_KG_PER_PERSON_DAY * 7.0;
         assert!(
             food_kg > week_need * (1.0 - FOOD_SUPPLEMENT_FRACTION),

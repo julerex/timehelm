@@ -11,6 +11,7 @@ mod fittings;
 mod florida;
 mod geom;
 mod hull;
+mod island;
 mod kinds;
 mod layout;
 mod proto;
@@ -23,7 +24,8 @@ pub use command::{authorize, Command, Role, ViewOnly};
 pub use cores::{escalator_deck, Footprint, ESCALATOR, FWD_LAST_DECK};
 pub use economy::{
     days_until_tender, hotel_quality, is_tender_arrival, weekly_tender_order, HotelEconomy,
-    TenderLine, FOOD_SUPPLEMENT_FRACTION, OPENING_CASH_USD, TENDER_MINUTE,
+    TenderLine, FOOD_SUPPLEMENT_FRACTION, OPENING_CASH_USD, TENDER_MINUTE, WEEKLY_METAL_KG,
+    WEEKLY_TIMBER_KG,
 };
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
 pub use florida::{
@@ -40,6 +42,11 @@ pub use hull::{
     GANGWAY_DECK, GANGWAY_X0, GANGWAY_X1, INNER_BOTTOM_M, MACHINERY_FLOOR_M, PARK_X0, PARK_X1,
     PARK_Y0, PARK_Y1, PEARL_DIAMETER_M, PEARL_X, PEARL_Y, SHIP_BEAM_M, SHIP_LENGTH_M,
     UPPER_DECK_START, WATERLINE_BEAM_M,
+};
+pub use island::{
+    island_center, island_distance_m, island_origin, ship_center, Island, IslandStores, IslandView,
+    WarehouseStocks, COMBINED_POPULATION, ISLAND_DISTANCE_M, ISLAND_POPULATION, ISLAND_SIDE_M,
+    SUPPLY_PERIOD_DAYS, WAREHOUSE_HORIZON_DAYS,
 };
 pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 #[cfg(not(test))]

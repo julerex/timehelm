@@ -167,6 +167,10 @@ pub enum Good {
     WastewaterL,
     ProcessLossKg,
     LngKg,
+    IronKg,
+    RareEarthKg,
+    CopperKg,
+    GraniteKg,
 }
 
 impl Good {
@@ -197,6 +201,10 @@ impl Good {
             Good::WastewaterL => "wastewater (L)",
             Good::ProcessLossKg => "process loss (kg)",
             Good::LngKg => "LNG (kg)",
+            Good::IronKg => "iron (kg)",
+            Good::RareEarthKg => "rare earth metals (kg)",
+            Good::CopperKg => "copper (kg)",
+            Good::GraniteKg => "granite (kg)",
         }
     }
 }

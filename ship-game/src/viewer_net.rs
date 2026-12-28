@@ -49,6 +49,9 @@ pub fn drain_inbox(time: Res<Time>, inbox: Res<NetInbox>, mut live: ResMut<LiveW
                     snapshot.stocks = delta.stocks;
                     snapshot.totals = delta.totals;
                     snapshot.power = delta.power;
+                    if delta.island.is_some() {
+                        snapshot.island = delta.island;
+                    }
                 }
             }
             Ok(ServerMessage::Unavailable { reason }) => {

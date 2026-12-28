@@ -5,6 +5,7 @@ mod balcony_glass;
 mod cabin_marks;
 mod deck_geometry;
 mod goto;
+mod island_view;
 mod lamps;
 mod sea;
 mod shader_embed;
