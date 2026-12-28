@@ -135,6 +135,10 @@ pub struct SupportPlant {
     pub lng_burned_today_kg: f64,
     #[serde(default)]
     pub lng_burned_yesterday_kg: f64,
+    /// Closed-day LNG burn waiting for the Midgard energy journal, kilograms.
+    /// Catch-up across more than one midnight adds each closed day here.
+    #[serde(default)]
+    pub lng_burn_unposted_kg: f64,
     #[serde(default)]
     pub scarcity_index: f64,
     #[serde(default)]
@@ -155,6 +159,7 @@ impl Default for SupportPlant {
             labor_hours_yesterday: 0.0,
             lng_burned_today_kg: 0.0,
             lng_burned_yesterday_kg: 0.0,
+            lng_burn_unposted_kg: 0.0,
             scarcity_index: 1.0,
             last_process_day: 0,
         }
@@ -190,6 +195,7 @@ impl SupportPlant {
             labor_hours_yesterday: 0.0,
             lng_burned_today_kg: 0.0,
             lng_burned_yesterday_kg: 0.0,
+            lng_burn_unposted_kg: 0.0,
             scarcity_index: 1.0,
             last_process_day: 0,
         }

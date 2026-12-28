@@ -170,8 +170,16 @@ async fn tick_once(state: &AppState) -> anyhow::Result<()> {
         let _ = state.broadcast_tx.send(json);
     }
     save_world(&pool, &saved).await?;
-    if let Err(error) = crate::midgard::post_process_flows(&pool, &saved).await {
-        tracing::warn!("Midgard process posting skipped: {error}");
+    match crate::midgard::post_process_flows(&pool, &saved).await {
+        Ok(true) => {
+            let mut sim = state.sim.write().await;
+            if let Some(world) = sim.world.as_mut() {
+                world.clear_posted_lng_burn();
+                save_world(&pool, world).await?;
+            }
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!("Midgard process posting skipped: {error}"),
     }
     Ok(())
 }

@@ -225,7 +225,7 @@ impl World {
             } else {
                 1.0
             },
-            labor_hours: if self.support.labor_hours_yesterday > 0.0 {
+            labor_hours: if self.support.last_process_day != 0 {
                 self.support.labor_hours_yesterday
             } else {
                 self.support.labor_minutes_today / 60.0

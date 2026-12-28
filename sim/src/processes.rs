@@ -196,7 +196,7 @@ pub fn hotel_quality_process(base: f64, wastewater_l: f64, cabin_temp_c: f64) ->
     } else {
         1.0
     };
-    (base * waste * heat).clamp(0.15, 1.0)
+    (base * waste * heat).clamp(0.0, 1.0)
 }
 
 pub fn hotel_sewage_l(drawn_l: f64) -> f64 {
@@ -244,5 +244,15 @@ mod tests {
     fn stressed_crops_yield_less_than_a_watered_plot() {
         assert!((harvest_yield_factor(0.0) - 1.0).abs() < 1e-9);
         assert!(harvest_yield_factor(2.0) < 0.71);
+    }
+
+    #[test]
+    fn hotel_quality_process_does_not_raise_a_short_emergency_day() {
+        let base = 0.25 * 0.25 * 0.5;
+        let held = hotel_quality_process(base, 0.0, 22.0);
+        assert!((held - base).abs() < 1e-12);
+        let cut = hotel_quality_process(base, 4_000_001.0, 29.5);
+        assert!(cut < held);
+        assert!(cut < 0.15);
     }
 }

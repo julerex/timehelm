@@ -3,7 +3,7 @@
 use anyhow::Context;
 use serde::Serialize;
 use serde_json::Value;
-use sim::{scarcity_mj, Department, World, HYDRO_CYCLE_DAYS};
+use sim::{florida_civil_day, scarcity_mj, Department, World, HYDRO_CYCLE_DAYS};
 use sqlx::{PgPool, Postgres, Transaction};
 
 const CREW_CREDIT_LIMIT_MJ: &str = "500";
@@ -233,21 +233,22 @@ async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow
     Ok(())
 }
 
-/// Revalue live stocks at scarcity MJ prices and post the day's LNG burn.
+/// Revalue live stocks at scarcity MJ prices and post closed-day LNG burn once.
 /// Mutual-credit wallets stay untouched: department credit lines cannot carry a full payroll.
-pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<()> {
+/// Returns true when an energy journal was written, so the caller can clear the unposted burn.
+pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<bool> {
     let books: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
         .fetch_optional(pool)
         .await?;
     if books.is_none_or(|(count,)| count == 0) {
-        return Ok(());
+        return Ok(false);
     }
     let last_posted: (Option<i64>,) =
         sqlx::query_as("SELECT last_posted_unix FROM midgard.books WHERE id = 1")
             .fetch_one(pool)
             .await?;
     if last_posted.0 == Some(world.last_tick_unix) {
-        return Ok(());
+        return Ok(false);
     }
 
     let mut tx = pool.begin().await?;
@@ -255,7 +256,7 @@ pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<
         .fetch_one(&mut *tx)
         .await?;
     revalue_inventory(&mut tx, world).await?;
-    post_energy_burn(&mut tx, world, ship_id.0).await?;
+    let posted_energy = post_energy_burn(&mut tx, world, ship_id.0, last_posted.0).await?;
     sqlx::query(
         "UPDATE midgard.books
          SET last_posted_unix = $1, updated_at = NOW()
@@ -265,7 +266,7 @@ pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(posted_energy)
 }
 
 async fn revalue_inventory(
@@ -273,6 +274,9 @@ async fn revalue_inventory(
     world: &World,
 ) -> anyhow::Result<()> {
     let scarcity = world.support.scarcity_index.max(1.0);
+    sqlx::query("DELETE FROM midgard.inventory_balance")
+        .execute(&mut **tx)
+        .await?;
     for stock in &world.stocks {
         if stock.qty <= 0.0 {
             continue;
@@ -311,19 +315,29 @@ async fn post_energy_burn(
     tx: &mut Transaction<'_, Postgres>,
     world: &World,
     ship_id: i32,
-) -> anyhow::Result<()> {
-    let burned = world.support.lng_burned_yesterday_kg;
+    last_posted_unix: Option<i64>,
+) -> anyhow::Result<bool> {
+    let today = florida_civil_day(world.last_tick_unix);
+    if last_posted_unix.is_some_and(|unix| florida_civil_day(unix) == today) {
+        return Ok(false);
+    }
+    let burned = if world.support.lng_burn_unposted_kg > 1e-9 {
+        world.support.lng_burn_unposted_kg
+    } else {
+        world.support.lng_burned_yesterday_kg
+    };
     if burned <= 1e-9 {
-        return Ok(());
+        return Ok(false);
     }
     let mj = ((burned * scarcity_mj(sim::Good::LngKg, world.support.scarcity_index.max(1.0)))
         * 1_000_000.0)
         .round()
         / 1_000_000.0;
     if mj <= 0.0 {
-        return Ok(());
+        return Ok(false);
     }
-    let fuel_id = account_id(tx, ship_id, "1400").await?;
+    // Opening inventory capitalized every stock, including LNG, in 1200.
+    let inventory_id = account_id(tx, ship_id, "1200").await?;
     let energy_id = account_id(tx, ship_id, "5300").await?;
     let journal_id: (i64,) = sqlx::query_as(
         "INSERT INTO midgard.journal (posted_at_unix, kind, memo, source_kind)
@@ -356,17 +370,17 @@ async fn post_energy_burn(
         tx,
         JournalLineDraft {
             journal_id: journal_id.0,
-            account_id: fuel_id,
+            account_id: inventory_id,
             debit_mj: None,
             credit_mj: Some(mj),
             qty: Some(burned),
             good: Some("lng_kg"),
             room_id: None,
-            memo: "fuel stores",
+            memo: "inventory LNG",
         },
     )
     .await?;
-    Ok(())
+    Ok(true)
 }
 
 async fn post_opening_inventory(
