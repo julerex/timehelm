@@ -235,7 +235,8 @@ async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow
 
 /// Revalue live stocks at scarcity MJ prices and post closed-day LNG burn once.
 /// Mutual-credit wallets stay untouched: department credit lines cannot carry a full payroll.
-/// Returns true when an energy journal was written, so the caller can clear the unposted burn.
+/// Returns true when the unposted burn should be cleared: a journal was written, or that
+/// burn already posted earlier the same Florida day and the saved world still holds it.
 pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<bool> {
     let books: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
         .fetch_optional(pool)
@@ -248,6 +249,14 @@ pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<
             .fetch_one(pool)
             .await?;
     if last_posted.0 == Some(world.last_tick_unix) {
+        // This minute already posted. A leftover unposted burn means the journal
+        // committed and the later world save did not clear it.
+        if world.support.lng_burn_unposted_kg > 1e-9 {
+            let mut tx = pool.begin().await?;
+            clear_unposted_lng_burn(&mut tx).await?;
+            tx.commit().await?;
+            return Ok(true);
+        }
         return Ok(false);
     }
 
@@ -257,6 +266,10 @@ pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<
         .await?;
     revalue_inventory(&mut tx, world).await?;
     let posted_energy = post_energy_burn(&mut tx, world, ship_id.0, last_posted.0).await?;
+    let clear_unposted = posted_energy || already_posted_unposted_burn(world, last_posted.0);
+    if clear_unposted {
+        clear_unposted_lng_burn(&mut tx).await?;
+    }
     sqlx::query(
         "UPDATE midgard.books
          SET last_posted_unix = $1, updated_at = NOW()
@@ -266,7 +279,33 @@ pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(posted_energy)
+    Ok(clear_unposted)
+}
+
+/// A crash after the journal commit can leave the saved world holding a burn
+/// that already posted. Later minutes of the same Florida day clear that
+/// remainder so the next midnight cannot add a new day onto kilograms already
+/// journaled.
+fn already_posted_unposted_burn(world: &World, last_posted_unix: Option<i64>) -> bool {
+    world.support.lng_burn_unposted_kg > 1e-9
+        && last_posted_unix
+            .is_some_and(|unix| florida_civil_day(unix) == florida_civil_day(world.last_tick_unix))
+}
+
+async fn clear_unposted_lng_burn(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE world_meta
+         SET support_json = jsonb_set(
+                COALESCE(NULLIF(support_json, ''), '{}')::jsonb,
+                '{lng_burn_unposted_kg}',
+                '0'::jsonb
+             )::text,
+             updated_at = NOW()
+         WHERE id = 1",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
 }
 
 async fn revalue_inventory(
