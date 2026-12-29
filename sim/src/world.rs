@@ -286,7 +286,9 @@ impl World {
     /// Rebuild plant state and LNG stock for a save that predates the hotel plant.
     pub fn hydrate_support(&mut self) {
         if self.support.engines.is_empty() {
+            let consumables_ready = self.support.consumables_ready;
             self.support = SupportPlant::from_rooms(&self.rooms);
+            self.support.consumables_ready = consumables_ready;
             if self.total(Good::LngKg) <= 0.0 {
                 self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
             }
@@ -313,7 +315,12 @@ impl World {
                 .collect();
         }
         if !self.support.consumables_ready {
-            self.deposit_household_opening();
+            let already_stocked = crate::HOUSEHOLD_CONSUMABLES
+                .iter()
+                .any(|good| self.total(*good) > 0.0);
+            if !already_stocked {
+                self.deposit_household_opening();
+            }
             self.support.consumables_ready = true;
         }
     }
@@ -6089,5 +6096,19 @@ mod tests {
         assert!(world.total(Good::ToiletPaperKg) < paper_before);
         assert!(world.total(Good::ShampooKg) > 0.0);
         assert!(world.total(Good::TowelKg) > 0.0);
+    }
+
+    #[test]
+    fn generated_world_opens_with_fourteen_days_of_household_goods() {
+        let world = World::generate(88, 1_700_000_000).expect("layout");
+        assert!(world.support.consumables_ready);
+        for good in crate::HOUSEHOLD_CONSUMABLES {
+            let expected = crate::economy::opening_household_kg(good);
+            assert!(
+                (world.total(good) - expected).abs() < 1e-6,
+                "{good:?} opened at {} kg, expected {expected}",
+                world.total(good)
+            );
+        }
     }
 }
