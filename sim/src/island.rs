@@ -2,15 +2,18 @@
 //!
 //! Local extraction is limited to healthy soil, a small woodland, a granite quarry,
 //! and Mediterranean rainfall. Iron, rare earths, copper, medical chemicals, salt,
-//! yeast, and LNG come from imported warehouse stocks and fall as factories and
-//! the weekly tender draw them down.
+//! yeast, LNG, and household consumables come from imported warehouse stocks
+//! and fall as factories, island households, and the weekly tender draw them down.
 
 use serde::{Deserialize, Serialize};
 
-use crate::economy::{MEDICAL_KG_PER_WEEK, SALT_KG_PER_WEEK, WEEKLY_LNG_KG, YEAST_KG_PER_WEEK};
+use crate::economy::{
+    household_kg_per_person_day, MEDICAL_KG_PER_WEEK, SALT_KG_PER_WEEK, WEEKLY_LNG_KG,
+    YEAST_KG_PER_WEEK,
+};
 use crate::florida::POPULATION;
 use crate::hull::{SHIP_BEAM_M, SHIP_LENGTH_M};
-use crate::kinds::Good;
+use crate::kinds::{Good, HOUSEHOLD_CONSUMABLES};
 use crate::support::water_l_per_person_day;
 
 /// Island side, metres. 10 km by 10 km.
@@ -115,6 +118,30 @@ pub struct WarehouseStocks {
     pub salt_kg: f64,
     #[serde(default)]
     pub yeast_kg: f64,
+    #[serde(default)]
+    pub soap_kg: f64,
+    #[serde(default)]
+    pub shampoo_kg: f64,
+    #[serde(default)]
+    pub toothpaste_kg: f64,
+    #[serde(default)]
+    pub deodorant_kg: f64,
+    #[serde(default)]
+    pub toilet_paper_kg: f64,
+    #[serde(default)]
+    pub tissue_kg: f64,
+    #[serde(default)]
+    pub paper_towel_kg: f64,
+    #[serde(default)]
+    pub laundry_detergent_kg: f64,
+    #[serde(default)]
+    pub dish_soap_kg: f64,
+    #[serde(default)]
+    pub cleaner_kg: f64,
+    #[serde(default)]
+    pub trash_bag_kg: f64,
+    #[serde(default)]
+    pub towel_kg: f64,
 }
 
 impl WarehouseStocks {
@@ -129,8 +156,60 @@ impl WarehouseStocks {
             lng_kg: WEEKLY_LNG_KG * weeks,
             salt_kg: BAKE_SALT_KG_PER_DAY * days + SALT_KG_PER_WEEK * weeks,
             yeast_kg: BAKE_YEAST_KG_PER_DAY * days + YEAST_KG_PER_WEEK * weeks,
+            soap_kg: household_opening(Good::SoapKg, days),
+            shampoo_kg: household_opening(Good::ShampooKg, days),
+            toothpaste_kg: household_opening(Good::ToothpasteKg, days),
+            deodorant_kg: household_opening(Good::DeodorantKg, days),
+            toilet_paper_kg: household_opening(Good::ToiletPaperKg, days),
+            tissue_kg: household_opening(Good::TissueKg, days),
+            paper_towel_kg: household_opening(Good::PaperTowelKg, days),
+            laundry_detergent_kg: household_opening(Good::LaundryDetergentKg, days),
+            dish_soap_kg: household_opening(Good::DishSoapKg, days),
+            cleaner_kg: household_opening(Good::CleanerKg, days),
+            trash_bag_kg: household_opening(Good::TrashBagKg, days),
+            towel_kg: household_opening(Good::TowelKg, days),
         }
     }
+
+    fn household_mut(&mut self, good: Good) -> Option<&mut f64> {
+        Some(match good {
+            Good::SoapKg => &mut self.soap_kg,
+            Good::ShampooKg => &mut self.shampoo_kg,
+            Good::ToothpasteKg => &mut self.toothpaste_kg,
+            Good::DeodorantKg => &mut self.deodorant_kg,
+            Good::ToiletPaperKg => &mut self.toilet_paper_kg,
+            Good::TissueKg => &mut self.tissue_kg,
+            Good::PaperTowelKg => &mut self.paper_towel_kg,
+            Good::LaundryDetergentKg => &mut self.laundry_detergent_kg,
+            Good::DishSoapKg => &mut self.dish_soap_kg,
+            Good::CleanerKg => &mut self.cleaner_kg,
+            Good::TrashBagKg => &mut self.trash_bag_kg,
+            Good::TowelKg => &mut self.towel_kg,
+            _ => return None,
+        })
+    }
+
+    fn household(&self, good: Good) -> f64 {
+        match good {
+            Good::SoapKg => self.soap_kg,
+            Good::ShampooKg => self.shampoo_kg,
+            Good::ToothpasteKg => self.toothpaste_kg,
+            Good::DeodorantKg => self.deodorant_kg,
+            Good::ToiletPaperKg => self.toilet_paper_kg,
+            Good::TissueKg => self.tissue_kg,
+            Good::PaperTowelKg => self.paper_towel_kg,
+            Good::LaundryDetergentKg => self.laundry_detergent_kg,
+            Good::DishSoapKg => self.dish_soap_kg,
+            Good::CleanerKg => self.cleaner_kg,
+            Good::TrashBagKg => self.trash_bag_kg,
+            Good::TowelKg => self.towel_kg,
+            _ => 0.0,
+        }
+    }
+}
+
+fn household_opening(good: Good, days: f64) -> f64 {
+    COMBINED_POPULATION as f64 * household_kg_per_person_day(good) * days
 }
 
 /// Island stores of food, water, and goods made from local resources.
@@ -212,7 +291,19 @@ impl IslandStores {
             | Good::BrineL
             | Good::WaterVaporKg
             | Good::WastewaterL
-            | Good::ProcessLossKg => 0.0,
+            | Good::ProcessLossKg
+            | Good::SoapKg
+            | Good::ShampooKg
+            | Good::ToothpasteKg
+            | Good::DeodorantKg
+            | Good::ToiletPaperKg
+            | Good::TissueKg
+            | Good::PaperTowelKg
+            | Good::LaundryDetergentKg
+            | Good::DishSoapKg
+            | Good::CleanerKg
+            | Good::TrashBagKg
+            | Good::TowelKg => 0.0,
         }
     }
 
@@ -251,7 +342,19 @@ impl IslandStores {
             | Good::BrineL
             | Good::WaterVaporKg
             | Good::WastewaterL
-            | Good::ProcessLossKg => {}
+            | Good::ProcessLossKg
+            | Good::SoapKg
+            | Good::ShampooKg
+            | Good::ToothpasteKg
+            | Good::DeodorantKg
+            | Good::ToiletPaperKg
+            | Good::TissueKg
+            | Good::PaperTowelKg
+            | Good::LaundryDetergentKg
+            | Good::DishSoapKg
+            | Good::CleanerKg
+            | Good::TrashBagKg
+            | Good::TowelKg => {}
         }
         taken
     }
@@ -274,6 +377,9 @@ pub struct Island {
     pub ready: bool,
     #[serde(default)]
     starvation_remainder: f64,
+    /// True after imported household goods have been placed in the warehouse.
+    #[serde(default)]
+    consumables_ready: bool,
 }
 
 impl Default for Island {
@@ -311,12 +417,25 @@ impl Default for Island {
                 lng_kg: 0.0,
                 salt_kg: 0.0,
                 yeast_kg: 0.0,
+                soap_kg: 0.0,
+                shampoo_kg: 0.0,
+                toothpaste_kg: 0.0,
+                deodorant_kg: 0.0,
+                toilet_paper_kg: 0.0,
+                tissue_kg: 0.0,
+                paper_towel_kg: 0.0,
+                laundry_detergent_kg: 0.0,
+                dish_soap_kg: 0.0,
+                cleaner_kg: 0.0,
+                trash_bag_kg: 0.0,
+                towel_kg: 0.0,
             },
             standing_timber_kg: 0.0,
             quarry_reserve_kg: 0.0,
             iron_produced_kg: 0.0,
             ready: false,
             starvation_remainder: 0.0,
+            consumables_ready: false,
         }
     }
 }
@@ -337,16 +456,34 @@ impl Island {
             iron_produced_kg: 0.0,
             ready: true,
             starvation_remainder: 0.0,
+            consumables_ready: true,
         };
         island.stabilize();
         island
     }
 
     pub fn hydrate(&mut self) {
-        if self.ready {
+        if !self.ready {
+            *self = Self::open();
             return;
         }
-        *self = Self::open();
+        if !self.consumables_ready {
+            let opening = WarehouseStocks::opening();
+            self.warehouse.soap_kg = opening.soap_kg;
+            self.warehouse.shampoo_kg = opening.shampoo_kg;
+            self.warehouse.toothpaste_kg = opening.toothpaste_kg;
+            self.warehouse.deodorant_kg = opening.deodorant_kg;
+            self.warehouse.toilet_paper_kg = opening.toilet_paper_kg;
+            self.warehouse.tissue_kg = opening.tissue_kg;
+            self.warehouse.paper_towel_kg = opening.paper_towel_kg;
+            self.warehouse.laundry_detergent_kg = opening.laundry_detergent_kg;
+            self.warehouse.dish_soap_kg = opening.dish_soap_kg;
+            self.warehouse.cleaner_kg = opening.cleaner_kg;
+            self.warehouse.trash_bag_kg = opening.trash_bag_kg;
+            self.warehouse.towel_kg = opening.towel_kg;
+            self.consumables_ready = true;
+            self.stabilize();
+        }
     }
 
     pub fn stock(&self, good: Good) -> f64 {
@@ -358,6 +495,7 @@ impl Island {
             Good::LngKg => self.warehouse.lng_kg,
             Good::SaltKg => self.warehouse.salt_kg + self.stores.salt_kg,
             Good::YeastKg => self.warehouse.yeast_kg + self.stores.yeast_kg,
+            good if good.is_household_consumable() => self.warehouse.household(good),
             other => self.stores.get(other),
         }
     }
@@ -378,6 +516,13 @@ impl Island {
             }
             Good::YeastKg => {
                 take_salt_or_yeast(&mut self.warehouse.yeast_kg, &mut self.stores.yeast_kg, qty)
+            }
+            good if good.is_household_consumable() => {
+                if let Some(stock) = self.warehouse.household_mut(good) {
+                    take_qty(stock, qty)
+                } else {
+                    0.0
+                }
             }
             other => self.stores.take(other, qty),
         };
@@ -440,6 +585,18 @@ impl Island {
         self.warehouse.lng_kg = round6(self.warehouse.lng_kg);
         self.warehouse.salt_kg = round6(self.warehouse.salt_kg);
         self.warehouse.yeast_kg = round6(self.warehouse.yeast_kg);
+        self.warehouse.soap_kg = round6(self.warehouse.soap_kg);
+        self.warehouse.shampoo_kg = round6(self.warehouse.shampoo_kg);
+        self.warehouse.toothpaste_kg = round6(self.warehouse.toothpaste_kg);
+        self.warehouse.deodorant_kg = round6(self.warehouse.deodorant_kg);
+        self.warehouse.toilet_paper_kg = round6(self.warehouse.toilet_paper_kg);
+        self.warehouse.tissue_kg = round6(self.warehouse.tissue_kg);
+        self.warehouse.paper_towel_kg = round6(self.warehouse.paper_towel_kg);
+        self.warehouse.laundry_detergent_kg = round6(self.warehouse.laundry_detergent_kg);
+        self.warehouse.dish_soap_kg = round6(self.warehouse.dish_soap_kg);
+        self.warehouse.cleaner_kg = round6(self.warehouse.cleaner_kg);
+        self.warehouse.trash_bag_kg = round6(self.warehouse.trash_bag_kg);
+        self.warehouse.towel_kg = round6(self.warehouse.towel_kg);
         self.starvation_remainder = round6(self.starvation_remainder);
         self.standing_timber_kg = round6(self.standing_timber_kg);
         self.quarry_reserve_kg = round6(self.quarry_reserve_kg);
@@ -549,6 +706,12 @@ impl Island {
         let flour = self.stores.take(Good::FlourKg, flour_need);
         let veg = self.stores.take(Good::VegetablesKg, veg_need);
         let water = self.stores.take(Good::WaterL, water_need);
+        for good in HOUSEHOLD_CONSUMABLES {
+            let need = living * household_kg_per_person_day(good) * day_fraction;
+            if let Some(stock) = self.warehouse.household_mut(good) {
+                take_qty(stock, need);
+            }
+        }
         let food_share = if flour_need + veg_need <= 1e-9 {
             1.0
         } else {

@@ -24,8 +24,9 @@ mod zones;
 pub use command::{authorize, Command, Role, ViewOnly};
 pub use cores::{escalator_deck, Footprint, ESCALATOR, FWD_LAST_DECK};
 pub use economy::{
-    days_until_tender, hotel_quality, is_tender_arrival, weekly_tender_order, HotelEconomy,
-    TenderLine, FOOD_SUPPLEMENT_FRACTION, OPENING_CASH_USD, TENDER_MINUTE, WEEKLY_METAL_KG,
+    catalog_mj_from_usd, catalog_priced, days_until_tender, hotel_quality, is_tender_arrival,
+    lng_usd_per_kg, unit_price_usd, weekly_tender_order, HotelEconomy, TenderLine,
+    FOOD_SUPPLEMENT_FRACTION, OPENING_CASH_USD, TENDER_MINUTE, USD_PER_MJ, WEEKLY_METAL_KG,
     WEEKLY_TIMBER_KG,
 };
 pub use fittings::{cabin_fittings, contents_label, fitting_inside_room, Fitting, FittingKind};
@@ -49,7 +50,7 @@ pub use island::{
     WarehouseStocks, COMBINED_POPULATION, ISLAND_DISTANCE_M, ISLAND_POPULATION, ISLAND_SIDE_M,
     SUPPLY_PERIOD_DAYS, WAREHOUSE_HORIZON_DAYS,
 };
-pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
+pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill, HOUSEHOLD_CONSUMABLES};
 #[cfg(not(test))]
 pub use layout::lifeboat_bays;
 pub use layout::{LifeboatBay, DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES};

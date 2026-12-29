@@ -3,7 +3,7 @@
 use anyhow::Context;
 use serde::Serialize;
 use serde_json::Value;
-use sim::{florida_civil_day, scarcity_mj, Department, World, HYDRO_CYCLE_DAYS};
+use sim::{catalog_mj, florida_civil_day, Department, World, HYDRO_CYCLE_DAYS};
 use sqlx::{PgPool, Postgres, Transaction};
 
 const CREW_CREDIT_LIMIT_MJ: &str = "500";
@@ -233,7 +233,7 @@ async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow
     Ok(())
 }
 
-/// Revalue live stocks at scarcity MJ prices and post closed-day LNG burn once.
+/// Revalue live stocks at fixed catalog MJ prices and post closed-day LNG burn once.
 /// Mutual-credit wallets stay untouched: department credit lines cannot carry a full payroll.
 /// Returns true when the unposted burn should be cleared: a journal was written, or that
 /// burn already posted earlier the same Florida day and the saved world still holds it.
@@ -312,7 +312,6 @@ async fn revalue_inventory(
     tx: &mut Transaction<'_, Postgres>,
     world: &World,
 ) -> anyhow::Result<()> {
-    let scarcity = world.support.scarcity_index.max(1.0);
     sqlx::query("DELETE FROM midgard.inventory_balance")
         .execute(&mut **tx)
         .await?;
@@ -330,7 +329,7 @@ async fn revalue_inventory(
             continue;
         };
         let catalog = price.parse::<f64>().unwrap_or(0.0);
-        let valued = ((stock.qty * catalog * scarcity) * 1_000_000.0).round() / 1_000_000.0;
+        let valued = ((stock.qty * catalog) * 1_000_000.0).round() / 1_000_000.0;
         sqlx::query(
             "INSERT INTO midgard.inventory_balance (room_id, good, qty, valued_mj, updated_at_unix)
              VALUES ($1, $2, $3, $4::numeric, $5)
@@ -368,10 +367,7 @@ async fn post_energy_burn(
     if burned <= 1e-9 {
         return Ok(false);
     }
-    let mj = ((burned * scarcity_mj(sim::Good::LngKg, world.support.scarcity_index.max(1.0)))
-        * 1_000_000.0)
-        .round()
-        / 1_000_000.0;
+    let mj = ((burned * catalog_mj(sim::Good::LngKg)) * 1_000_000.0).round() / 1_000_000.0;
     if mj <= 0.0 {
         return Ok(false);
     }
@@ -385,8 +381,8 @@ async fn post_energy_burn(
     )
     .bind(world.last_tick_unix)
     .bind(format!(
-        "LNG burn {burned:.3} kg at scarcity {:.3}; labor {:.2} h",
-        world.support.scarcity_index.max(1.0),
+        "LNG burn {burned:.3} kg at catalog {:.3} MJ/kg; labor {:.2} h",
+        catalog_mj(sim::Good::LngKg),
         world.support.labor_hours_yesterday
     ))
     .fetch_one(&mut **tx)
@@ -836,6 +832,29 @@ mod tests {
                     .expect("crop status");
             assert_eq!(status.0, "waiting_nutrients");
         }
+
+        let water_price: Option<(String,)> =
+            sqlx::query_as("SELECT good FROM midgard.price WHERE good = 'water_l'")
+                .fetch_optional(&mut *tx)
+                .await
+                .expect("water price");
+        assert!(water_price.is_none(), "fresh water must stay unpriced");
+
+        let soap: (String, String) = sqlx::query_as(
+            "SELECT usd_per_unit::text, mj_per_unit::text FROM midgard.price WHERE good = 'soap_kg'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("soap catalog");
+        assert_eq!(soap, ("5.750000".to_string(), "143.750000".to_string()));
+
+        let lng: (String, String) = sqlx::query_as(
+            "SELECT usd_per_unit::text, mj_per_unit::text FROM midgard.price WHERE good = 'lng_kg'",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("lng catalog");
+        assert_eq!(lng, ("0.820000".to_string(), "20.500000".to_string()));
 
         tx.rollback().await.expect("rollback");
 

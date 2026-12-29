@@ -46,36 +46,10 @@ pub const LNG_MJ_PER_KG: f64 = 50.0;
 /// Midgard catalog: one kilowatt-hour is 3.6 MJ.
 pub const KWH_TO_MJ: f64 = 3.6;
 
-/// Catalog megajoules for one unit of a tracked good. Environmental goods are 0.
+/// Catalog megajoules for one unit of a tracked good.
+/// Dollar catalog prices convert at 1 MJ = $0.04. Water stays unpriced.
 pub fn catalog_mj(good: Good) -> f64 {
-    match good {
-        Good::FlourKg => 15.0,
-        Good::WaterL => 0.0126,
-        Good::SaltKg => 0.5,
-        Good::YeastKg => 15.0,
-        Good::BreadKg => 11.0,
-        Good::VegetablesKg => 1.5,
-        Good::FishKg => 5.5,
-        Good::MealKg => 8.0,
-        Good::FibreKg => 8.0,
-        Good::ClothKg => 20.0,
-        Good::GarmentKg => 25.0,
-        Good::TimberKg => 18.0,
-        Good::PlankKg => 20.0,
-        Good::MetalKg => 25.0,
-        Good::ScrapKg => 8.0,
-        Good::ToolKg => 40.0,
-        Good::MedicalKg => 80.0,
-        Good::NutrientKg => 10.0,
-        Good::CompostKg => 2.0,
-        Good::LngKg => LNG_MJ_PER_KG,
-        Good::WastewaterL => 0.005,
-        Good::IronKg => 20.0,
-        Good::RareEarthKg => 80.0,
-        Good::CopperKg => 30.0,
-        Good::GraniteKg => 1.0,
-        Good::SeawaterL | Good::BrineL | Good::WaterVaporKg | Good::ProcessLossKg => 0.0,
-    }
+    crate::economy::catalog_mj_from_usd(good)
 }
 
 /// Scarcity multiplier. 1 when food, water, and LNG cover the hotel; higher when they do not.
@@ -86,9 +60,9 @@ pub fn scarcity_index(food_days: f64, water_days: f64, lng_days: f64) -> f64 {
     food.max(water).max(fuel)
 }
 
-/// Scarcity price in megajoules. Catalog price times the current scarcity index.
-pub fn scarcity_mj(good: Good, scarcity: f64) -> f64 {
-    catalog_mj(good) * scarcity.max(1.0)
+/// Catalog megajoules. The scarcity index no longer lifts catalog prices.
+pub fn scarcity_mj(good: Good, _scarcity: f64) -> f64 {
+    catalog_mj(good)
 }
 
 /// Days of LNG left at the published hotel burn, plus station keeping.
@@ -229,7 +203,9 @@ mod tests {
         assert!((sound - 1.0).abs() < 1e-9);
         assert!(hungry > sound);
         assert!(dry > sound);
-        assert!(scarcity_mj(Good::FlourKg, hungry) > catalog_mj(Good::FlourKg));
+        assert!((scarcity_mj(Good::FlourKg, hungry) - catalog_mj(Good::FlourKg)).abs() < 1e-12);
+        assert_eq!(catalog_mj(Good::WaterL), 0.0);
+        assert!((LNG_MJ_PER_KG - 50.0).abs() < 1e-12);
     }
 
     #[test]
