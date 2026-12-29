@@ -176,8 +176,12 @@ pub fn recipe(id: RecipeId) -> Recipe {
             power: PowerClass::Essential,
             duration_seconds: 3600.0,
             energy_kwh: 0.3,
-            inputs: &[(Good::WaterL, 8.0), (Good::GarmentKg, 1.0)],
-            outputs: &[(Good::GarmentKg, 1.0), (Good::WastewaterL, 8.0)],
+            inputs: &[
+                (Good::WaterL, 8.0),
+                (Good::GarmentKg, 1.0),
+                (Good::LaundryDetergentKg, 0.04),
+            ],
+            outputs: &[(Good::GarmentKg, 1.0), (Good::WastewaterL, 8.04)],
         },
     }
 }

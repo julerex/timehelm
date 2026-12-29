@@ -286,7 +286,9 @@ impl World {
     /// Rebuild plant state and LNG stock for a save that predates the hotel plant.
     pub fn hydrate_support(&mut self) {
         if self.support.engines.is_empty() {
+            let consumables_ready = self.support.consumables_ready;
             self.support = SupportPlant::from_rooms(&self.rooms);
+            self.support.consumables_ready = consumables_ready;
             if self.total(Good::LngKg) <= 0.0 {
                 self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
             }
@@ -311,6 +313,15 @@ impl World {
                     stress_days: 0.0,
                 })
                 .collect();
+        }
+        if !self.support.consumables_ready {
+            let already_stocked = crate::HOUSEHOLD_CONSUMABLES
+                .iter()
+                .any(|good| self.total(*good) > 0.0);
+            if !already_stocked {
+                self.deposit_household_opening();
+            }
+            self.support.consumables_ready = true;
         }
     }
 
@@ -364,6 +375,7 @@ impl World {
         self.tick_hydro(minute, hydro_fraction);
         self.tick_fishing(minute);
         self.tick_wear(minute);
+        self.tick_household();
         self.tick_processes(minute);
         self.tick_economy(minute);
         self.hydrate_island();
@@ -450,6 +462,18 @@ impl World {
             150.0 * self.food_plant_scale(),
         );
         self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
+        self.deposit_household_opening();
+        self.support.consumables_ready = true;
+    }
+
+    fn deposit_household_opening(&mut self) {
+        for good in crate::HOUSEHOLD_CONSUMABLES {
+            self.deposit(
+                RoomKind::DryStore,
+                good,
+                crate::economy::opening_household_kg(good),
+            );
+        }
     }
 
     fn deposit(&mut self, kind: RoomKind, good: Good, qty: f64) {
@@ -2249,7 +2273,22 @@ impl LifeEvent {
 fn tender_room(good: Good) -> RoomKind {
     match good {
         Good::VegetablesKg | Good::FishKg => RoomKind::ColdStore,
-        Good::FlourKg | Good::SaltKg | Good::YeastKg | Good::FibreKg => RoomKind::DryStore,
+        Good::FlourKg
+        | Good::SaltKg
+        | Good::YeastKg
+        | Good::FibreKg
+        | Good::SoapKg
+        | Good::ShampooKg
+        | Good::ToothpasteKg
+        | Good::DeodorantKg
+        | Good::ToiletPaperKg
+        | Good::TissueKg
+        | Good::PaperTowelKg
+        | Good::LaundryDetergentKg
+        | Good::DishSoapKg
+        | Good::CleanerKg
+        | Good::TrashBagKg
+        | Good::TowelKg => RoomKind::DryStore,
         Good::MedicalKg => RoomKind::Clinic,
         Good::LngKg => RoomKind::FuelStore,
         Good::TimberKg | Good::PlankKg => RoomKind::TimberStore,
@@ -2270,6 +2309,20 @@ fn tender_room(good: Good) -> RoomKind {
         | Good::WaterVaporKg
         | Good::WastewaterL
         | Good::ProcessLossKg => RoomKind::DryStore,
+    }
+}
+
+impl World {
+    fn tick_household(&mut self) {
+        let living = self.crew.iter().filter(|crew| crew.health > 0.0).count() as f64;
+        if living <= 0.0 {
+            return;
+        }
+        let minute_share = living / 1440.0;
+        for good in crate::HOUSEHOLD_CONSUMABLES {
+            let need = crate::economy::household_kg_per_person_day(good) * minute_share;
+            let _ = self.take_up_to(good, need);
+        }
     }
 }
 
@@ -6012,7 +6065,7 @@ mod tests {
     }
 
     #[test]
-    fn scarcity_prices_rise_when_food_stores_are_empty() {
+    fn scarcity_does_not_lift_catalog_prices_when_food_stores_are_empty() {
         let mut world = World::generate(86, 1_700_000_000).expect("layout");
         world.stocks.retain(|stock| {
             !matches!(
@@ -6023,8 +6076,39 @@ mod tests {
         world.step();
         assert!(world.support.scarcity_index > 1.0);
         assert!(
-            crate::scarcity_mj(Good::FlourKg, world.support.scarcity_index)
-                > crate::catalog_mj(Good::FlourKg)
+            (crate::scarcity_mj(Good::FlourKg, world.support.scarcity_index)
+                - crate::catalog_mj(Good::FlourKg))
+            .abs()
+                < 1e-12
         );
+        assert_eq!(crate::catalog_mj(Good::WaterL), 0.0);
+    }
+
+    #[test]
+    fn household_consumables_fall_as_people_live_aboard() {
+        let mut world = World::generate(87, 1_700_000_000).expect("layout");
+        let soap_before = world.total(Good::SoapKg);
+        let paper_before = world.total(Good::ToiletPaperKg);
+        assert!(soap_before > 0.0);
+        assert!(paper_before > 0.0);
+        world.step();
+        assert!(world.total(Good::SoapKg) < soap_before);
+        assert!(world.total(Good::ToiletPaperKg) < paper_before);
+        assert!(world.total(Good::ShampooKg) > 0.0);
+        assert!(world.total(Good::TowelKg) > 0.0);
+    }
+
+    #[test]
+    fn generated_world_opens_with_fourteen_days_of_household_goods() {
+        let world = World::generate(88, 1_700_000_000).expect("layout");
+        assert!(world.support.consumables_ready);
+        for good in crate::HOUSEHOLD_CONSUMABLES {
+            let expected = crate::economy::opening_household_kg(good);
+            assert!(
+                (world.total(good) - expected).abs() < 1e-6,
+                "{good:?} opened at {} kg, expected {expected}",
+                world.total(good)
+            );
+        }
     }
 }

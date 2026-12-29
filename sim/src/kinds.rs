@@ -171,7 +171,35 @@ pub enum Good {
     RareEarthKg,
     CopperKg,
     GraniteKg,
+    SoapKg,
+    ShampooKg,
+    ToothpasteKg,
+    DeodorantKg,
+    ToiletPaperKg,
+    TissueKg,
+    PaperTowelKg,
+    LaundryDetergentKg,
+    DishSoapKg,
+    CleanerKg,
+    TrashBagKg,
+    TowelKg,
 }
+
+/// Daily middle-class household goods tracked as ship and island stocks.
+pub const HOUSEHOLD_CONSUMABLES: [Good; 12] = [
+    Good::SoapKg,
+    Good::ShampooKg,
+    Good::ToothpasteKg,
+    Good::DeodorantKg,
+    Good::ToiletPaperKg,
+    Good::TissueKg,
+    Good::PaperTowelKg,
+    Good::LaundryDetergentKg,
+    Good::DishSoapKg,
+    Good::CleanerKg,
+    Good::TrashBagKg,
+    Good::TowelKg,
+];
 
 impl Good {
     pub fn label(self) -> &'static str {
@@ -205,7 +233,23 @@ impl Good {
             Good::RareEarthKg => "rare earth metals (kg)",
             Good::CopperKg => "copper (kg)",
             Good::GraniteKg => "granite (kg)",
+            Good::SoapKg => "soap (kg)",
+            Good::ShampooKg => "shampoo (kg)",
+            Good::ToothpasteKg => "toothpaste (kg)",
+            Good::DeodorantKg => "deodorant (kg)",
+            Good::ToiletPaperKg => "toilet paper (kg)",
+            Good::TissueKg => "tissues (kg)",
+            Good::PaperTowelKg => "paper towels (kg)",
+            Good::LaundryDetergentKg => "laundry detergent (kg)",
+            Good::DishSoapKg => "dish soap (kg)",
+            Good::CleanerKg => "cleaner (kg)",
+            Good::TrashBagKg => "trash bags (kg)",
+            Good::TowelKg => "towels (kg)",
         }
+    }
+
+    pub fn is_household_consumable(self) -> bool {
+        HOUSEHOLD_CONSUMABLES.contains(&self)
     }
 }
 

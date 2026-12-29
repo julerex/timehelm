@@ -1792,7 +1792,14 @@ fn hover_line(
         .iter()
         .filter(|stock| stock.room_id == room.id && stock.qty > 0.05)
         .take(4)
-        .map(|stock| format!("{} {:.0}", stock.good.label(), stock.qty))
+        .map(|stock| {
+            let usd = sim::unit_price_usd(stock.good);
+            if usd > 0.0 {
+                format!("{} {:.0} ${:.2}", stock.good.label(), stock.qty, usd)
+            } else {
+                format!("{} {:.0}", stock.good.label(), stock.qty)
+            }
+        })
         .collect();
     let people: Vec<&str> = snapshot
         .crew

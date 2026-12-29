@@ -143,6 +143,9 @@ pub struct SupportPlant {
     pub scarcity_index: f64,
     #[serde(default)]
     pub last_process_day: i64,
+    /// True after opening household consumables have been placed on this world.
+    #[serde(default)]
+    pub consumables_ready: bool,
 }
 
 impl Default for SupportPlant {
@@ -162,6 +165,7 @@ impl Default for SupportPlant {
             lng_burn_unposted_kg: 0.0,
             scarcity_index: 1.0,
             last_process_day: 0,
+            consumables_ready: false,
         }
     }
 }
@@ -198,6 +202,7 @@ impl SupportPlant {
             lng_burn_unposted_kg: 0.0,
             scarcity_index: 1.0,
             last_process_day: 0,
+            consumables_ready: false,
         }
     }
 

@@ -13,7 +13,7 @@ use crate::florida::{
     florida_civil_day, florida_minute_of_day, florida_week_monday, florida_weekday_monday0,
     CREW_COUNT, POPULATION,
 };
-use crate::kinds::Good;
+use crate::kinds::{Good, HOUSEHOLD_CONSUMABLES};
 use crate::support::{FOOD_FALLBACK_KG_PER_PERSON_DAY, LNG_ENDOWMENT_KG};
 
 /// Opening hotel account, dollars. Covers several weeks of tender invoices.
@@ -41,17 +41,30 @@ pub const YEAST_KG_PER_WEEK: f64 = 200.0;
 pub const MEDICAL_KG_PER_WEEK: f64 = 50.0;
 const FIBRE_KG_PER_WEEK: f64 = 80.0;
 
-/// Wholesale price in dollars per kilogram or litre.
+/// Midgard conversion: one megajoule is four US cents.
+pub const USD_PER_MJ: f64 = 0.04;
+/// LNG lower heating value used to turn a $/MMBtu bunker quote into $/kg.
+pub const LNG_MJ_PER_KG: f64 = crate::processes::LNG_MJ_PER_KG;
+/// One million British thermal units, megajoules.
+pub const MJ_PER_MMBTU: f64 = 1_055.055_852_62;
+/// CommodityScope US Southeast Coast delivered LNG bunker, 24 Dec 2026, USD/MMBtu.
+pub const LNG_BUNKER_USD_PER_MMBTU: f64 = 17.36;
+/// Fresh water and desalinated water carry no catalog price.
+pub const WATER_UNPRICED: f64 = 0.0;
+
+/// Catalog price in dollars per kilogram or litre.
+/// Food and household goods follow Florida grocery prices. LNG follows the
+/// Florida cruise-port bunker quote. Water is unpriced.
 pub fn unit_price_usd(good: Good) -> f64 {
     match good {
-        Good::FlourKg => 0.55,
-        Good::WaterL => 0.002,
-        Good::SaltKg => 0.40,
-        Good::YeastKg => 6.00,
-        Good::BreadKg => 3.50,
-        Good::VegetablesKg => 2.20,
-        Good::FishKg => 8.00,
-        Good::MealKg => 6.50,
+        Good::FlourKg => 1.05,
+        Good::WaterL => WATER_UNPRICED,
+        Good::SaltKg => 2.47,
+        Good::YeastKg => 56.44,
+        Good::BreadKg => 3.89,
+        Good::VegetablesKg => 2.87,
+        Good::FishKg => 22.69,
+        Good::MealKg => 9.00,
         Good::FibreKg => 2.00,
         Good::ClothKg => 4.00,
         Good::GarmentKg => 12.00,
@@ -68,12 +81,72 @@ pub fn unit_price_usd(good: Good) -> f64 {
         | Good::WaterVaporKg
         | Good::WastewaterL
         | Good::ProcessLossKg => 0.0,
-        Good::LngKg => 0.70,
+        Good::LngKg => lng_usd_per_kg(),
         Good::IronKg => 0.45,
         Good::RareEarthKg => 40.00,
         Good::CopperKg => 8.00,
         Good::GraniteKg => 0.08,
+        Good::SoapKg => 5.75,
+        Good::ShampooKg => 11.16,
+        Good::ToothpasteKg => 22.22,
+        Good::DeodorantKg => 9.38,
+        Good::ToiletPaperKg => 1.58,
+        Good::TissueKg => 13.59,
+        Good::PaperTowelKg => 7.22,
+        Good::LaundryDetergentKg => 4.31,
+        Good::DishSoapKg => 4.40,
+        Good::CleanerKg => 7.01,
+        Good::TrashBagKg => 6.00,
+        Good::TowelKg => 10.91,
     }
+}
+
+/// Catalog megajoules for one unit, from the dollar price at [`USD_PER_MJ`].
+pub fn catalog_mj_from_usd(good: Good) -> f64 {
+    unit_price_usd(good) / USD_PER_MJ
+}
+
+/// True when Midgard should store a catalog row for this good.
+pub fn catalog_priced(good: Good) -> bool {
+    !matches!(
+        good,
+        Good::WaterL | Good::SeawaterL | Good::BrineL | Good::WaterVaporKg | Good::ProcessLossKg
+    ) && unit_price_usd(good) > 0.0
+}
+
+/// Florida cruise-port LNG, dollars per kilogram, from the delivered $/MMBtu quote.
+pub fn lng_usd_per_kg() -> f64 {
+    let usd = LNG_BUNKER_USD_PER_MMBTU * LNG_MJ_PER_KG / MJ_PER_MMBTU;
+    (usd * 100.0).round() / 100.0
+}
+
+/// Daily use of one household good, kilograms per living person.
+pub fn household_kg_per_person_day(good: Good) -> f64 {
+    match good {
+        Good::SoapKg => 0.012,
+        Good::ShampooKg => 0.010,
+        Good::ToothpasteKg => 0.004,
+        Good::DeodorantKg => 0.002,
+        Good::ToiletPaperKg => 0.050,
+        Good::TissueKg => 0.008,
+        Good::PaperTowelKg => 0.015,
+        Good::LaundryDetergentKg => 0.008,
+        Good::DishSoapKg => 0.006,
+        Good::CleanerKg => 0.005,
+        Good::TrashBagKg => 0.010,
+        Good::TowelKg => 0.003,
+        _ => 0.0,
+    }
+}
+
+/// Opening ship stores of household goods, about fourteen days.
+pub fn opening_household_kg(good: Good) -> f64 {
+    crate::florida::POPULATION as f64 * household_kg_per_person_day(good) * 14.0
+}
+
+/// Weekly tender quantity of one household good, kilograms.
+pub fn weekly_household_kg(good: Good) -> f64 {
+    crate::florida::POPULATION as f64 * household_kg_per_person_day(good) * 7.0
 }
 
 /// One weekly tender line: a good, the kilograms ordered, and the room kind that receives it.
@@ -91,9 +164,9 @@ pub const WEEKLY_METAL_KG: f64 = 800.0;
 /// Weekly order sized for [`POPULATION`] people and seven days.
 /// The Monday boat loads these goods from the island, not from an outside market.
 /// Fish stays off this order: the island has no fishery, and the ship lands its own catch.
-pub fn weekly_tender_order() -> [TenderLine; 9] {
+pub fn weekly_tender_order() -> Vec<TenderLine> {
     let people = POPULATION as f64;
-    [
+    let mut order = vec![
         TenderLine {
             good: Good::VegetablesKg,
             qty: people * VEG_KG_PER_PERSON_DAY * 7.0,
@@ -130,7 +203,14 @@ pub fn weekly_tender_order() -> [TenderLine; 9] {
             good: Good::MetalKg,
             qty: WEEKLY_METAL_KG,
         },
-    ]
+    ];
+    for good in HOUSEHOLD_CONSUMABLES {
+        order.push(TenderLine {
+            good,
+            qty: weekly_household_kg(good),
+        });
+    }
+    order
 }
 
 pub fn tender_invoice_usd(order: &[TenderLine]) -> f64 {
@@ -307,6 +387,9 @@ mod tests {
             "Monday tender must not order island fish"
         );
         assert!(tender_invoice_usd(&order) > 100_000.0);
+        assert!(order.iter().any(|line| line.good == Good::SoapKg));
+        assert!(order.iter().any(|line| line.good == Good::ToiletPaperKg));
+        assert!(order.iter().all(|line| line.good != Good::WaterL));
         let lng = order
             .iter()
             .find(|line| line.good == Good::LngKg)
@@ -335,5 +418,16 @@ mod tests {
         assert!(dark < sound);
         let passengers = POPULATION - CREW_COUNT;
         assert!(daily_revenue_usd(passengers, hungry) < daily_revenue_usd(passengers, sound));
+    }
+
+    #[test]
+    fn water_is_unpriced_and_lng_matches_the_florida_bunker_quote() {
+        assert_eq!(unit_price_usd(Good::WaterL), 0.0);
+        assert!(!catalog_priced(Good::WaterL));
+        assert!((lng_usd_per_kg() - 0.82).abs() < 1e-9);
+        assert!((unit_price_usd(Good::LngKg) - 0.82).abs() < 1e-9);
+        assert!((catalog_mj_from_usd(Good::LngKg) - 20.5).abs() < 1e-9);
+        assert!((unit_price_usd(Good::FlourKg) - 1.05).abs() < 1e-9);
+        assert!((catalog_mj_from_usd(Good::SoapKg) - 5.75 / USD_PER_MJ).abs() < 1e-9);
     }
 }
