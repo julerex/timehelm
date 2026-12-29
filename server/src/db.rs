@@ -1026,6 +1026,14 @@ fn saved_layout_matches(world: &World) -> bool {
             .iter()
             .any(|room| room.deck == 3 && room.name == "Emergency Centre")
         && world.rooms.iter().any(|room| {
+            room.deck == 4
+                && room.name == "Corridor"
+                && room
+                    .polygon
+                    .iter()
+                    .any(|point| (point[0] - 148.0).abs() < 0.2 && (point[1] - 26.0).abs() < 0.2)
+        })
+        && world.rooms.iter().any(|room| {
             room.deck == 9
                 && room.kind == sim::RoomKind::Head
                 && room

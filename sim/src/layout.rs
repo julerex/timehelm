@@ -831,6 +831,20 @@ fn dining_deck(drafts: &mut Vec<Draft>) -> Result<(), String> {
             47.0,
         ),
     )?;
+    // Casino and Music Hall cover the spine from x 148, so the usual midship
+    // corridor is rejected. Keep a walkable strip between the galley and bakery.
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Corridor,
+            "Corridor",
+            118.0,
+            SPINE_Y0,
+            148.0,
+            SPINE_Y1,
+        ),
+    )?;
     forward_block(drafts, deck, RoomKind::Corridor, "Royal Theater")?;
     Ok(())
 }
@@ -2245,6 +2259,16 @@ mod tests {
         assert!(named("Music Hall", 4).is_some());
         assert!(named("Casino Royale", 4).is_some());
         assert!(named("Royal Theater", 4).is_some());
+        let dining_spine = built.rooms.iter().find(|room| {
+            room.deck == 4 && room.name == "Corridor" && {
+                let (x, y) = centroid(room);
+                (118.0..148.0).contains(&x) && (SPINE_Y0..SPINE_Y1).contains(&y)
+            }
+        });
+        assert!(
+            dining_spine.is_some(),
+            "deck 4 needs a corridor between the galley and bakery"
+        );
         assert!(named("Royal Promenade", 5).is_some());
         assert!(named("Royal Promenade", 6).is_some());
         assert!(named("Sorrento's", 5).is_some());
