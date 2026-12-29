@@ -981,6 +981,14 @@ pub async fn bootstrap_world(pool: &PgPool) -> anyhow::Result<World> {
     }
     save_world(pool, &world).await?;
     crate::midgard::ensure_seeded(pool, &world).await?;
+    match crate::midgard::post_process_flows(pool, &world).await {
+        Ok(true) => {
+            world.clear_posted_lng_burn();
+            save_world(pool, &world).await?;
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!("Midgard process posting skipped: {error}"),
+    }
     Ok(world)
 }
 

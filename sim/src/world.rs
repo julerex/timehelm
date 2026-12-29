@@ -22,14 +22,22 @@ use crate::geom::{polygon_centroid, shared_edge_span, EdgeSpan};
 use crate::hull::point_in_polygon;
 use crate::kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 use crate::layout::build_ship;
+use crate::processes::{
+    harvest_yield_factor, heat_factor, heat_fatigue, hotel_quality_process, hotel_sewage_l,
+    illness_due, lng_days, next_cabin_temp_c, sanitary_casualty, scarcity_index, spoil_fraction,
+    tool_rate, workshop_wears_tools, CROP_STRESS_DAYS, DRINK_SEWAGE_L, ENGINE_REPAIR_METAL_KG,
+    ENGINE_REPAIR_TOOLS_KG, LNG_BOILOFF_PER_DAY, STATION_KEEPING_KW, TOOL_WEAR_KG,
+    WATER_STORE_CAP_L,
+};
 use crate::proto::format_unix_utc;
 use crate::recipes::{is_sink, is_source, recipe, RecipeId};
 use crate::support::{
     food_plant_scale, irrigation_l, kwh_for_step, living_hotel_water_l, watch_duty_minutes,
-    water_plant_scale, SupportPlant, EMERGENCY_KW, ENGINE_REPAIR_MINUTES, FISH_KG_PER_FISHER_DAY,
-    HOTEL_BASE_KW, HOTEL_KW_PER_PERSON, HVAC_BASE_KW, HVAC_KW_PER_PERSON, HYDRO_CYCLE_DAYS,
-    HYDRO_YIELD_KG_PER_M2, LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW, SEWAGE_FRACTION,
-    WASTE_PLANT_KW, WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW, WATER_TRANSFER_L_PER_MIN,
+    water_plant_scale, CropStress, SupportPlant, EMERGENCY_KW, ENGINE_REPAIR_MINUTES,
+    FISH_KG_PER_FISHER_DAY, HOTEL_BASE_KW, HOTEL_KW_PER_PERSON, HVAC_BASE_KW, HVAC_KW_PER_PERSON,
+    HYDRO_CYCLE_DAYS, HYDRO_YIELD_KG_PER_M2, LNG_ENDOWMENT_KG, LNG_KG_PER_KWH, REFRIGERATION_KW,
+    SEWAGE_FRACTION, WASTE_PLANT_KW, WASTE_TREAT_L_PER_MIN, WATER_PUMP_KW,
+    WATER_TRANSFER_L_PER_MIN,
 };
 
 pub const STEP_SECONDS: i64 = 60;
@@ -46,7 +54,6 @@ const HUNGER_RELIEF: f64 = 0.4;
 const BREAD_BITE_KG: f64 = 0.25;
 const STORED_BITE_KG: f64 = 0.20;
 const FALLBACK_HUNGER_RELIEF: f64 = 0.25;
-const SPOIL_FRACTION: f64 = 0.02;
 const DRINK_LITRES: f64 = 0.12;
 const THIRST_RELIEF: f64 = 0.3;
 /// Two positions closer than this are the same point.
@@ -278,12 +285,32 @@ impl World {
 
     /// Rebuild plant state and LNG stock for a save that predates the hotel plant.
     pub fn hydrate_support(&mut self) {
-        if !self.support.engines.is_empty() {
-            return;
+        if self.support.engines.is_empty() {
+            self.support = SupportPlant::from_rooms(&self.rooms);
+            if self.total(Good::LngKg) <= 0.0 {
+                self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
+            }
         }
-        self.support = SupportPlant::from_rooms(&self.rooms);
-        if self.total(Good::LngKg) <= 0.0 {
-            self.deposit(RoomKind::FuelStore, Good::LngKg, LNG_ENDOWMENT_KG);
+        self.hydrate_processes();
+    }
+
+    /// Fill cabin air and scarcity on a save that predates the process state.
+    pub fn hydrate_processes(&mut self) {
+        if self.support.cabin_temp_c <= 0.0 {
+            self.support.cabin_temp_c = crate::processes::CABIN_SETPOINT_C;
+        }
+        if self.support.scarcity_index <= 0.0 {
+            self.support.scarcity_index = 1.0;
+        }
+        if self.support.crop_stress.is_empty() {
+            self.support.crop_stress = self
+                .crops
+                .iter()
+                .map(|crop| CropStress {
+                    room_id: crop.room_id,
+                    stress_days: 0.0,
+                })
+                .collect();
         }
     }
 
@@ -337,6 +364,7 @@ impl World {
         self.tick_hydro(minute, hydro_fraction);
         self.tick_fishing(minute);
         self.tick_wear(minute);
+        self.tick_processes(minute);
         self.tick_economy(minute);
         self.hydrate_island();
         self.island.tick_minute();
@@ -435,6 +463,10 @@ impl World {
         if qty <= 0.0 || is_sink(good) {
             return;
         }
+        let qty = self.capped_add(room_id, good, qty);
+        if qty <= 0.0 {
+            return;
+        }
         if let Some(stock) = self
             .stocks
             .iter_mut()
@@ -444,6 +476,38 @@ impl World {
             return;
         }
         self.stocks.push(Stock { room_id, good, qty });
+    }
+
+    /// Fresh-water tanks and LNG tanks respect capacity. Other goods stay uncapped.
+    /// Water still in a desalination room does not count against the tank cap.
+    fn capped_add(&self, room_id: u32, good: Good, qty: f64) -> f64 {
+        match good {
+            Good::WaterL if self.room_kind(room_id) == Some(RoomKind::WaterStore) => {
+                let room = (WATER_STORE_CAP_L - self.water_in_stores()).max(0.0);
+                qty.min(room)
+            }
+            Good::LngKg => {
+                let room = (LNG_ENDOWMENT_KG - self.total(Good::LngKg)).max(0.0);
+                qty.min(room)
+            }
+            _ => qty,
+        }
+    }
+
+    fn water_in_stores(&self) -> f64 {
+        let stores: Vec<u32> = self.rooms_of(RoomKind::WaterStore);
+        self.stocks
+            .iter()
+            .filter(|stock| stock.good == Good::WaterL && stores.contains(&stock.room_id))
+            .map(|stock| stock.qty)
+            .sum()
+    }
+
+    fn room_kind(&self, room_id: u32) -> Option<RoomKind> {
+        self.rooms
+            .iter()
+            .find(|room| room.id == room_id)
+            .map(|room| room.kind)
     }
 
     fn take_good(&mut self, good: Good, qty: f64) -> bool {
@@ -494,6 +558,7 @@ impl World {
     fn tick_needs(&mut self, minute: u32) {
         let living_here = self.living_by_room();
         let crew_count = self.crew.len();
+        let cabin_temp_c = self.support.cabin_temp_c;
         let mut notes = Vec::new();
         for (index, crew) in self.crew.iter_mut().enumerate() {
             if !is_alive(crew) {
@@ -522,7 +587,7 @@ impl World {
                 };
             }
             if working_now(crew.station_id, crew.watch_offset_min, minute) {
-                crew.fatigue = (crew.fatigue + 1.0 / 480.0).min(1.0);
+                crew.fatigue = (crew.fatigue + 1.0 / 480.0 + heat_fatigue(cabin_temp_c)).min(1.0);
                 if crew.activity != Activity::Eating && crew.activity != Activity::Treating {
                     crew.activity = Activity::Working;
                 }
@@ -611,6 +676,9 @@ impl World {
                 && standing_at_water
                 && self.take_from_rooms(&[room_id], Good::WaterL, DRINK_LITRES)
             {
+                if let Some(plant) = self.first_room(RoomKind::WasteTreatment) {
+                    self.add_stock(plant, Good::WastewaterL, DRINK_SEWAGE_L);
+                }
                 let thirst_before = self.crew[index].thirst;
                 self.crew[index].thirst = (thirst_before - THIRST_RELIEF).max(0.0);
                 let thirst_after = self.crew[index].thirst;
@@ -702,7 +770,7 @@ impl World {
             if !self.support.engines[index].tripped {
                 continue;
             }
-            if self.engineering_watch_in_room(room_id, minute) {
+            if self.engineering_watch_in_room(room_id, minute) && self.take_engine_repair_parts() {
                 self.support.engines[index].repair_minutes += 1;
                 if self.support.engines[index].repair_minutes >= ENGINE_REPAIR_MINUTES {
                     self.support.engines[index].tripped = false;
@@ -718,7 +786,11 @@ impl World {
         let drawn = self.take_up_to(Good::WaterL, hotel_l);
         if drawn > 0.0 {
             if let Some(room_id) = self.first_room(RoomKind::WasteTreatment) {
-                self.add_stock(room_id, Good::WastewaterL, drawn * SEWAGE_FRACTION);
+                self.add_stock(
+                    room_id,
+                    Good::WastewaterL,
+                    hotel_sewage_l(drawn) * SEWAGE_FRACTION,
+                );
             }
         }
         self.collect_wastewater();
@@ -732,6 +804,7 @@ impl World {
                 WASTE_TREAT_L_PER_MIN * water_plant_scale(),
             );
         }
+        self.tick_illness();
     }
 
     /// Returns the hydroponic power fraction for this minute (1 when there is no load).
@@ -743,8 +816,15 @@ impl World {
         tags.push(DemandTag::ClinicBase);
 
         let living = self.crew.iter().filter(|crew| is_alive(crew)).count();
+        let engines_online = self
+            .support
+            .engines
+            .iter()
+            .filter(|engine| engine.online && !engine.tripped)
+            .count();
+        let engine_heat_kw = engines_online as f64 * crate::processes::ENGINE_HEAT_KW;
         let hvac_kw = if self.support.hvac_ok {
-            HVAC_BASE_KW + HVAC_KW_PER_PERSON * living as f64
+            HVAC_BASE_KW + HVAC_KW_PER_PERSON * living as f64 + engine_heat_kw
         } else {
             HVAC_BASE_KW * 0.15
         };
@@ -755,6 +835,7 @@ impl World {
             + HOTEL_KW_PER_PERSON * living as f64
             + REFRIGERATION_KW
             + WATER_PUMP_KW
+            + STATION_KEEPING_KW
             + if self
                 .rooms
                 .iter()
@@ -841,6 +922,25 @@ impl World {
                 }
             }
         }
+        let served_hvac = fraction(self.power.hvac_served, self.power.hvac_demanded);
+        let living_now = self.crew.iter().filter(|crew| is_alive(crew)).count();
+        let engines_now = self
+            .support
+            .engines
+            .iter()
+            .filter(|engine| engine.online && !engine.tripped)
+            .count();
+        self.support.cabin_temp_c = next_cabin_temp_c(
+            self.support.cabin_temp_c,
+            if self.support.hvac_ok {
+                served_hvac
+            } else {
+                0.0
+            },
+            living_now,
+            engines_now,
+        );
+        self.support.labor_minutes_today += self.staffed_labor_minutes(minute);
         hydro_fraction
     }
 
@@ -849,7 +949,8 @@ impl World {
             return;
         }
         let burn = generated_kwh.max(0.0) * LNG_KG_PER_KWH;
-        let _ = self.take_up_to(Good::LngKg, burn);
+        let taken = self.take_up_to(Good::LngKg, burn);
+        self.support.lng_burned_today_kg += taken;
     }
 
     fn collect_wastewater(&mut self) {
@@ -885,7 +986,14 @@ impl World {
             if left <= 1e-9 {
                 break;
             }
-            let qty = self.room_qty(room_id, Good::WaterL).min(left);
+            let room_left = (WATER_STORE_CAP_L - self.water_in_stores()).max(0.0);
+            if room_left <= 1e-9 {
+                break;
+            }
+            let qty = self
+                .room_qty(room_id, Good::WaterL)
+                .min(left)
+                .min(room_left);
             if qty <= 0.0 {
                 continue;
             }
@@ -1027,7 +1135,8 @@ impl World {
         let Some(station) = self.stations.get(station_id as usize) else {
             return 0.0;
         };
-        self.crew
+        let hands: f64 = self
+            .crew
             .iter()
             .filter(|crew| {
                 crew.health > 0.0
@@ -1036,7 +1145,10 @@ impl World {
                     && working_now(crew.station_id, crew.watch_offset_min, minute)
             })
             .map(|crew| Self::hand_rate(recipe_id, crew))
-            .sum()
+            .sum();
+        hands
+            * heat_factor(self.support.cabin_temp_c)
+            * tool_rate(self.total(Good::ToolKg), recipe_id)
     }
 
     fn hand_rate(recipe_id: RecipeId, crew: &CrewMember) -> f64 {
@@ -1091,6 +1203,14 @@ impl World {
         };
         for (good, qty) in self.scaled_recipe_pairs(recipe_id, recipe(recipe_id).outputs) {
             self.add_stock(deposit, good, qty);
+        }
+        if workshop_wears_tools(recipe_id) {
+            let worn = self.take_up_to(Good::ToolKg, TOOL_WEAR_KG);
+            if worn > 0.0 {
+                if let Some(scrap_room) = self.first_room(RoomKind::MetalStore) {
+                    self.add_stock(scrap_room, Good::ScrapKg, worn);
+                }
+            }
         }
     }
 
@@ -1192,8 +1312,17 @@ impl World {
             };
             let area_m2 = self.crops[index].area_m2;
             let water = irrigation_l(area_m2) * staff * fraction;
-            if water > 0.0 && !self.take_good(Good::WaterL, water) {
+            let irrigated = water <= 0.0 || self.take_good(Good::WaterL, water);
+            if water > 0.0 && !irrigated {
+                self.add_crop_stress(room_id, 1.0 / 1440.0);
+                if self.crop_stress_days(room_id) > CROP_STRESS_DAYS {
+                    self.crops[index].progress_days =
+                        (self.crops[index].progress_days - 1.0 / 1440.0).max(0.0);
+                }
                 continue;
+            }
+            if irrigated && staff > 0.0 && fraction > 0.0 {
+                self.add_crop_stress(room_id, -1.0 / 1440.0);
             }
             self.crops[index].progress_days += (1.0 / 1440.0) * fraction * staff;
             if self.crops[index].progress_days + 1e-12 < HYDRO_CYCLE_DAYS {
@@ -1206,11 +1335,13 @@ impl World {
                 self.crops[index].progress_days = HYDRO_CYCLE_DAYS;
                 continue;
             }
-            let vegetables = area * HYDRO_YIELD_KG_PER_M2 * scale;
+            let yield_factor = harvest_yield_factor(self.crop_stress_days(room_id));
+            let vegetables = area * HYDRO_YIELD_KG_PER_M2 * scale * yield_factor;
             let store = self.first_room(RoomKind::ColdStore).unwrap_or(room_id);
             self.add_stock(store, Good::VegetablesKg, vegetables);
             self.add_stock(room_id, Good::CompostKg, vegetables * 0.25);
             self.crops[index].progress_days = 0.0;
+            self.set_crop_stress(room_id, 0.0);
         }
     }
 
@@ -1232,7 +1363,8 @@ impl World {
                 && crew.health > 0.0
                 && working_now(crew.station_id, crew.watch_offset_min, minute)
             {
-                present += if crew.fatigue >= 1.0 { 0.5 } else { 1.0 };
+                present += (if crew.fatigue >= 1.0 { 0.5 } else { 1.0 })
+                    * heat_factor(self.support.cabin_temp_c);
             }
         }
         if present <= 0.0 {
@@ -1248,6 +1380,7 @@ impl World {
         if minute != 0 {
             return;
         }
+        self.boil_off_lng();
         self.spoil_perishables();
         let worn = self.total(Good::GarmentKg) * 0.002;
         if worn <= 0.0 {
@@ -1294,10 +1427,14 @@ impl World {
             .iter()
             .filter(|crew| (crew.id as usize) >= CREW_COUNT && is_alive(crew))
             .count();
-        let quality = hotel_quality(
-            self.food_days(),
-            self.water_days(),
-            self.support.emergency_online,
+        let quality = hotel_quality_process(
+            hotel_quality(
+                self.food_days(),
+                self.water_days(),
+                self.support.emergency_online,
+            ),
+            self.total(Good::WastewaterL),
+            self.support.cabin_temp_c,
         );
         let revenue = daily_revenue_usd(living_passengers, quality);
         let wages = daily_wages_usd(living_crew);
@@ -1522,7 +1659,8 @@ impl World {
             }
             return;
         }
-        let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue);
+        let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue)
+            * heat_factor(self.support.cabin_temp_c) as f32;
         if budget <= f32::EPSILON {
             return;
         }
@@ -1606,7 +1744,8 @@ impl World {
 
     /// Walk toward another stand spot in the current room.
     fn stroll_in_room(&mut self, index: usize, minute: u32, movers: &mut MoveCache) {
-        let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue);
+        let budget = walk_step_metres(self.crew[index].health, self.crew[index].fatigue)
+            * heat_factor(self.support.cabin_temp_c) as f32;
         if budget <= f32::EPSILON {
             return;
         }
@@ -1773,6 +1912,130 @@ impl World {
         }
     }
 
+    fn tick_processes(&mut self, minute: u32) {
+        self.hydrate_processes();
+        let people = self.crew.len().max(1);
+        let edible = self.total(Good::MealKg)
+            + self.total(Good::BreadKg)
+            + self.total(Good::VegetablesKg)
+            + self.total(Good::FishKg);
+        self.support.scarcity_index = scarcity_index(
+            crate::processes::food_days(edible, people),
+            crate::processes::water_days(self.total(Good::WaterL), people),
+            lng_days(self.total(Good::LngKg), people),
+        );
+        if minute != 0 {
+            return;
+        }
+        let day = florida_civil_day(self.last_tick_unix);
+        if self.support.last_process_day == day {
+            return;
+        }
+        self.support.labor_hours_yesterday = self.support.labor_minutes_today / 60.0;
+        self.support.labor_minutes_today = 0.0;
+        self.support.lng_burned_yesterday_kg = self.support.lng_burned_today_kg;
+        self.support.lng_burn_unposted_kg += self.support.lng_burned_today_kg;
+        self.support.lng_burned_today_kg = 0.0;
+        self.support.last_process_day = day;
+    }
+
+    /// Clear closed-day LNG burn after the Midgard energy journal posts it.
+    pub fn clear_posted_lng_burn(&mut self) {
+        self.support.lng_burn_unposted_kg = 0.0;
+    }
+
+    fn tick_illness(&mut self) {
+        let wastewater = self.total(Good::WastewaterL);
+        if !sanitary_casualty(wastewater, self.support.cabin_temp_c) {
+            return;
+        }
+        let minute = (self.last_tick_unix / STEP_SECONDS).unsigned_abs();
+        let seed = self.seed;
+        for crew in &mut self.crew {
+            if crew.health <= 0.0 {
+                continue;
+            }
+            if illness_due(seed, minute, crew.id) {
+                crew.health = (crew.health - 0.01).max(0.0);
+            }
+        }
+    }
+
+    fn staffed_labor_minutes(&self, minute: u32) -> f64 {
+        self.crew
+            .iter()
+            .filter(|crew| {
+                is_alive(crew)
+                    && (crew.id as usize) < CREW_COUNT
+                    && working_now(crew.station_id, crew.watch_offset_min, minute)
+                    && crew.station_id.is_some_and(|station_id| {
+                        self.stations
+                            .get(station_id as usize)
+                            .is_some_and(|station| station.room_id == crew.room_id)
+                    })
+            })
+            .count() as f64
+    }
+
+    fn take_engine_repair_parts(&mut self) -> bool {
+        let tools = ENGINE_REPAIR_TOOLS_KG / f64::from(ENGINE_REPAIR_MINUTES);
+        let metal = ENGINE_REPAIR_METAL_KG / f64::from(ENGINE_REPAIR_MINUTES);
+        if self.total(Good::ToolKg) + 1e-9 < tools || self.total(Good::MetalKg) + 1e-9 < metal {
+            return false;
+        }
+        let took_tools = self.take_up_to(Good::ToolKg, tools);
+        let took_metal = self.take_up_to(Good::MetalKg, metal);
+        if took_tools > 0.0 {
+            if let Some(room_id) = self.first_room(RoomKind::MetalStore) {
+                self.add_stock(room_id, Good::ScrapKg, took_tools);
+            }
+        }
+        took_tools + 1e-9 >= tools && took_metal + 1e-9 >= metal
+    }
+
+    fn boil_off_lng(&mut self) {
+        let lost = self.total(Good::LngKg) * LNG_BOILOFF_PER_DAY;
+        if lost > 0.0 {
+            let _ = self.take_up_to(Good::LngKg, lost);
+        }
+    }
+
+    fn crop_stress_days(&self, room_id: u32) -> f64 {
+        self.support
+            .crop_stress
+            .iter()
+            .find(|crop| crop.room_id == room_id)
+            .map(|crop| crop.stress_days)
+            .unwrap_or(0.0)
+    }
+
+    fn add_crop_stress(&mut self, room_id: u32, delta: f64) {
+        if let Some(crop) = self
+            .support
+            .crop_stress
+            .iter_mut()
+            .find(|crop| crop.room_id == room_id)
+        {
+            crop.stress_days = (crop.stress_days + delta).max(0.0);
+            return;
+        }
+        self.support.crop_stress.push(CropStress {
+            room_id,
+            stress_days: delta.max(0.0),
+        });
+    }
+
+    fn set_crop_stress(&mut self, room_id: u32, stress_days: f64) {
+        if let Some(crop) = self
+            .support
+            .crop_stress
+            .iter_mut()
+            .find(|crop| crop.room_id == room_id)
+        {
+            crop.stress_days = stress_days.max(0.0);
+        }
+    }
+
     fn medic_on_duty(&self, room_id: u32, minute: u32) -> bool {
         self.crew.iter().any(|crew| {
             crew.room_id == room_id
@@ -1785,15 +2048,20 @@ impl World {
     fn spoil_perishables(&mut self) {
         let cold_stores = self.rooms_of(RoomKind::ColdStore);
         let refrigerated = fraction(self.power.hotel_served, self.power.hotel_demanded) >= 0.999;
+        let mut compost = 0.0;
         for stock in &mut self.stocks {
-            let perishable = matches!(
-                stock.good,
-                Good::MealKg | Good::BreadKg | Good::FishKg | Good::VegetablesKg
-            );
-            if !perishable || (refrigerated && cold_stores.contains(&stock.room_id)) {
+            let fraction_lost = spoil_fraction(stock.good);
+            if fraction_lost <= 0.0 || (refrigerated && cold_stores.contains(&stock.room_id)) {
                 continue;
             }
-            stock.qty -= stock.qty * SPOIL_FRACTION;
+            let lost = stock.qty * fraction_lost;
+            stock.qty -= lost;
+            compost += lost;
+        }
+        if compost > 0.0 {
+            if let Some(room_id) = self.first_room(RoomKind::WasteTreatment) {
+                self.add_stock(room_id, Good::CompostKg, compost);
+            }
         }
     }
 
@@ -3273,11 +3541,14 @@ mod tests {
         let meals_after = qty_in(&world, galley, Good::MealKg);
         assert!((qty_in(&world, cold, Good::FishKg) - fish_before).abs() < 1e-9);
         assert!((qty_in(&world, cold, Good::VegetablesKg) - vegetables_before).abs() < 1e-9);
-        assert!((meals_after - meals_before * (1.0 - SPOIL_FRACTION)).abs() < 1e-6);
+        assert!((meals_after - meals_before * (1.0 - crate::processes::MEAL_SPOIL)).abs() < 1e-6);
         assert!(
-            (qty_in(&world, bakery, Good::BreadKg) - bread_before * (1.0 - SPOIL_FRACTION)).abs()
+            (qty_in(&world, bakery, Good::BreadKg)
+                - bread_before * (1.0 - crate::processes::BREAD_SPOIL))
+                .abs()
                 < 1e-6
         );
+        assert!(world.total(Good::CompostKg) > 0.0);
         assert!(meals_after < meals_before);
         let worn = garments_before * 0.002;
         assert!((world.total(Good::GarmentKg) - (garments_before - worn)).abs() < 1e-6);
@@ -5576,5 +5847,184 @@ mod tests {
         assert!(world.island.ready);
         assert_eq!(world.island.living, crate::ISLAND_POPULATION as u32);
         assert!(world.island.warehouse.iron_kg > 0.0);
+    }
+
+    #[test]
+    fn hotel_draw_and_a_drink_become_wastewater() {
+        let mut world = World::generate(80, 1_700_000_000).expect("layout");
+        let store = world.first_room(RoomKind::WaterStore).expect("store");
+        place(&mut world, 0, store);
+        world.crew[0].thirst = 0.9;
+        world.crew[0].hunger = 0.0;
+        let sewage_before = world.total(Good::WastewaterL);
+        world.step();
+        assert!(world.total(Good::WastewaterL) > sewage_before + 0.12);
+    }
+
+    #[test]
+    fn a_short_hvac_bus_warms_the_cabins() {
+        let mut world = World::generate(81, 1_700_000_000).expect("layout");
+        world.support.hvac_ok = false;
+        world.solar_kw = 0.0;
+        world.support.switchgear_ok = false;
+        for engine in &mut world.support.engines {
+            engine.online = false;
+        }
+        let before = world.support.cabin_temp_c;
+        world.step();
+        assert!(
+            world.support.cabin_temp_c > before,
+            "cabin {} from {before}",
+            world.support.cabin_temp_c
+        );
+        assert!(world.snapshot().totals.cabin_temp_c > before);
+    }
+
+    #[test]
+    fn midnight_boil_off_and_spoilage_leave_compost_and_less_lng() {
+        let start =
+            crate::unix_at_florida_minute(2026, 1, 15, 23 * 60 + 59).expect("florida 23:59");
+        let mut world = World::generate(82, start).expect("layout");
+        let lng_before = world.total(Good::LngKg);
+        let compost_before = world.total(Good::CompostKg);
+        world.step();
+        assert_eq!(minute_of_day(world.last_tick_unix), 0);
+        assert!(world.total(Good::LngKg) < lng_before);
+        assert!(world.total(Good::CompostKg) >= compost_before);
+        assert!(world.support.labor_hours_yesterday >= 0.0);
+        assert!(world.snapshot().totals.scarcity_index >= 1.0);
+    }
+
+    #[test]
+    fn workshop_batches_wear_tools_into_scrap() {
+        let mut world = World::generate(83, 1_700_000_000).expect("layout");
+        let tools_before = world.total(Good::ToolKg);
+        let scrap_before = world.total(Good::ScrapKg);
+        world.finish_recipe(
+            world.first_room(RoomKind::Sewing).expect("sewing"),
+            RecipeId::SpinCloth,
+        );
+        assert!(world.total(Good::ToolKg) < tools_before);
+        assert!(world.total(Good::ScrapKg) > scrap_before);
+    }
+
+    #[test]
+    fn water_tanks_refuse_a_fill_past_capacity() {
+        let mut world = World::generate(84, 1_700_000_000).expect("layout");
+        let store = world.first_room(RoomKind::WaterStore).expect("store");
+        world.add_stock(store, Good::WaterL, crate::WATER_STORE_CAP_L);
+        assert!(world.water_in_stores() <= crate::WATER_STORE_CAP_L + 1e-6);
+        assert!((world.room_qty(store, Good::WaterL) - crate::WATER_STORE_CAP_L).abs() < 1e-3);
+    }
+
+    #[test]
+    fn full_tanks_leave_desalinated_water_in_the_plant() {
+        let mut world = World::generate(87, 1_700_000_000).expect("layout");
+        let store = world.first_room(RoomKind::WaterStore).expect("store");
+        let desal = world.first_room(RoomKind::Desalination).expect("desal");
+        world.add_stock(store, Good::WaterL, crate::WATER_STORE_CAP_L);
+        let before = world.room_qty(desal, Good::WaterL);
+        world.finish_recipe(desal, RecipeId::Desalinate);
+        assert!(world.room_qty(desal, Good::WaterL) > before);
+        world.distribute_fresh_water(10_000.0);
+        assert!(world.room_qty(desal, Good::WaterL) > before);
+        assert!(world.water_in_stores() <= crate::WATER_STORE_CAP_L + 1e-6);
+    }
+
+    #[test]
+    fn two_closed_days_keep_both_lng_burns_until_posted() {
+        let start =
+            crate::unix_at_florida_minute(2026, 1, 15, 23 * 60 + 59).expect("florida 23:59");
+        let mut world = World::generate(88, start).expect("layout");
+        world.step();
+        let first = world.support.lng_burned_yesterday_kg;
+        assert!(first > 0.0);
+        assert!((world.support.lng_burn_unposted_kg - first).abs() < 1e-6);
+        world.support.lng_burned_today_kg = 50.0;
+        world.last_tick_unix =
+            crate::unix_at_florida_minute(2026, 1, 17, 0).expect("second midnight");
+        world.tick_processes(0);
+        assert!((world.support.lng_burned_yesterday_kg - 50.0).abs() < 1e-6);
+        assert!((world.support.lng_burn_unposted_kg - (first + 50.0)).abs() < 1e-6);
+        world.clear_posted_lng_burn();
+        assert_eq!(world.support.lng_burn_unposted_kg, 0.0);
+    }
+
+    #[test]
+    fn a_closed_zero_labor_day_does_not_show_today_hours() {
+        let start =
+            crate::unix_at_florida_minute(2026, 1, 15, 23 * 60 + 59).expect("florida 23:59");
+        let mut world = World::generate(89, start).expect("layout");
+        world.step();
+        world.support.labor_hours_yesterday = 0.0;
+        world.support.labor_minutes_today = 90.0;
+        assert_eq!(world.snapshot().totals.labor_hours, 0.0);
+    }
+
+    #[test]
+    fn scarcity_food_days_use_the_roster_count() {
+        let mut world = World::generate(90, 1_700_000_000).expect("layout");
+        world.crew[0].health = 0.0;
+        world.stocks.retain(|stock| {
+            !matches!(
+                stock.good,
+                Good::MealKg | Good::BreadKg | Good::FishKg | Good::VegetablesKg
+            )
+        });
+        world.step();
+        let expected = crate::processes::scarcity_index(
+            world.food_days(),
+            world.water_days(),
+            crate::processes::lng_days(world.total(Good::LngKg), world.crew.len()),
+        );
+        assert!((world.support.scarcity_index - expected).abs() < 1e-9);
+    }
+
+    #[test]
+    fn dry_crops_gain_stress_and_lose_progress() {
+        let mut world = World::generate(85, 1_700_000_000).expect("layout");
+        world.stocks.retain(|stock| stock.good != Good::WaterL);
+        let room_id = world.crops[0].room_id;
+        world.crops[0].progress_days = 1.0;
+        world.support.crop_stress = vec![crate::CropStress {
+            room_id,
+            stress_days: crate::processes::CROP_STRESS_DAYS + 0.1,
+        }];
+        let minute = 10 * 60;
+        if let Some(crew) = world.crew.iter_mut().find(|crew| {
+            crew.station_id.is_some_and(|station_id| {
+                world
+                    .stations
+                    .get(station_id as usize)
+                    .is_some_and(|station| station.room_id == room_id)
+            })
+        }) {
+            crew.watch_offset_min = on_shift_offset(minute);
+            crew.hunger = 0.0;
+            crew.thirst = 0.0;
+            crew.health = 1.0;
+            let id = crew.id as usize;
+            place(&mut world, id, room_id);
+        }
+        world.tick_hydro(minute, 1.0);
+        assert!(world.crop_stress_days(room_id) > crate::processes::CROP_STRESS_DAYS);
+        assert!(world.crops[0].progress_days < 1.0);
+    }
+
+    #[test]
+    fn scarcity_prices_rise_when_food_stores_are_empty() {
+        let mut world = World::generate(86, 1_700_000_000).expect("layout");
+        world.stocks.retain(|stock| {
+            !matches!(
+                stock.good,
+                Good::MealKg | Good::BreadKg | Good::FishKg | Good::VegetablesKg
+            )
+        });
+        world.step();
+        assert!(world.support.scarcity_index > 1.0);
+        assert!(
+            crate::scarcity_mj(Good::FlourKg, world.support.scarcity_index)
+                > crate::catalog_mj(Good::FlourKg)
+        );
     }
 }

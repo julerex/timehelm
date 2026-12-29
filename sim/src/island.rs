@@ -642,7 +642,7 @@ mod tests {
     use crate::support::FOOD_FALLBACK_KG_PER_PERSON_DAY;
 
     /// Combined daily LNG burn used when the 90-day supply run draws ship tanks.
-    const LNG_KG_PER_DAY: f64 = 65_000.0;
+    const LNG_KG_PER_DAY: f64 = 67_000.0;
 
     #[test]
     fn island_is_ten_kilometres_square_and_twenty_five_away() {

@@ -169,7 +169,19 @@ async fn tick_once(state: &AppState) -> anyhow::Result<()> {
     if let Ok(json) = serde_json::to_string(&message) {
         let _ = state.broadcast_tx.send(json);
     }
-    save_world(&pool, &saved).await
+    save_world(&pool, &saved).await?;
+    match crate::midgard::post_process_flows(&pool, &saved).await {
+        Ok(true) => {
+            let mut sim = state.sim.write().await;
+            if let Some(world) = sim.world.as_mut() {
+                world.clear_posted_lng_burn();
+                save_world(&pool, world).await?;
+            }
+        }
+        Ok(false) => {}
+        Err(error) => tracing::warn!("Midgard process posting skipped: {error}"),
+    }
+    Ok(())
 }
 
 async fn world_json(State(state): State<AppState>) -> impl IntoResponse {

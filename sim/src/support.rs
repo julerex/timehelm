@@ -35,7 +35,7 @@ pub const WASTE_PLANT_KW: f64 = 55.0;
 pub const HOTEL_WATER_L_PER_PERSON_DAY: f64 = 250.0;
 /// Drinking allowance used by the water-days figure, litres per person per day.
 pub const DRINK_L_PER_PERSON_DAY: f64 = 3.0;
-pub const SEWAGE_FRACTION: f64 = 0.90;
+pub const SEWAGE_FRACTION: f64 = 1.0;
 pub const HYDRO_IRRIGATION_L_PER_M2_DAY: f64 = 3.0;
 pub const WASTE_TREAT_L_PER_MIN: f64 = 80.0;
 pub const WATER_TRANSFER_L_PER_MIN: f64 = 2_000.0;
@@ -109,12 +109,40 @@ pub struct EngineSet {
     pub repair_minutes: u32,
 }
 
+/// Unirrigated crop stress, persisted with the plant so old crop rows stay valid.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CropStress {
+    pub room_id: u32,
+    pub stress_days: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SupportPlant {
     pub engines: Vec<EngineSet>,
     pub switchgear_ok: bool,
     pub hvac_ok: bool,
     pub emergency_online: bool,
+    /// Cabin air, degrees Celsius. A save from before this field loads as 0 and hydrates to 22.
+    #[serde(default)]
+    pub cabin_temp_c: f64,
+    #[serde(default)]
+    pub crop_stress: Vec<CropStress>,
+    #[serde(default)]
+    pub labor_minutes_today: f64,
+    #[serde(default)]
+    pub labor_hours_yesterday: f64,
+    #[serde(default)]
+    pub lng_burned_today_kg: f64,
+    #[serde(default)]
+    pub lng_burned_yesterday_kg: f64,
+    /// Closed-day LNG burn waiting for the Midgard energy journal, kilograms.
+    /// Catch-up across more than one midnight adds each closed day here.
+    #[serde(default)]
+    pub lng_burn_unposted_kg: f64,
+    #[serde(default)]
+    pub scarcity_index: f64,
+    #[serde(default)]
+    pub last_process_day: i64,
 }
 
 impl Default for SupportPlant {
@@ -124,6 +152,16 @@ impl Default for SupportPlant {
             switchgear_ok: true,
             hvac_ok: true,
             emergency_online: false,
+            cabin_temp_c: 22.0,
+
+            crop_stress: Vec::new(),
+            labor_minutes_today: 0.0,
+            labor_hours_yesterday: 0.0,
+            lng_burned_today_kg: 0.0,
+            lng_burned_yesterday_kg: 0.0,
+            lng_burn_unposted_kg: 0.0,
+            scarcity_index: 1.0,
+            last_process_day: 0,
         }
     }
 }
@@ -150,6 +188,16 @@ impl SupportPlant {
             switchgear_ok: rooms.iter().any(|room| room.kind == RoomKind::Electrical),
             hvac_ok: true,
             emergency_online: false,
+            cabin_temp_c: 22.0,
+
+            crop_stress: Vec::new(),
+            labor_minutes_today: 0.0,
+            labor_hours_yesterday: 0.0,
+            lng_burned_today_kg: 0.0,
+            lng_burned_yesterday_kg: 0.0,
+            lng_burn_unposted_kg: 0.0,
+            scarcity_index: 1.0,
+            last_process_day: 0,
         }
     }
 
@@ -291,6 +339,7 @@ mod tests {
             switchgear_ok: true,
             hvac_ok: true,
             emergency_online: false,
+            ..SupportPlant::default()
         };
         plant.dispatch(900.0, 1_000.0);
         let online = plant.engines.iter().filter(|engine| engine.online).count();

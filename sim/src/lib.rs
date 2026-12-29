@@ -14,6 +14,7 @@ mod hull;
 mod island;
 mod kinds;
 mod layout;
+mod processes;
 mod proto;
 mod recipes;
 mod support;
@@ -52,12 +53,16 @@ pub use kinds::{Activity, Department, Good, PowerClass, RoomKind, Skill};
 #[cfg(not(test))]
 pub use layout::lifeboat_bays;
 pub use layout::{LifeboatBay, DECK_COUNT, DECK_HEIGHT_M, DECK_NAMES};
+pub use processes::{
+    catalog_mj, scarcity_index, scarcity_mj, CABIN_SETPOINT_C, KWH_TO_MJ, LNG_BOILOFF_PER_DAY,
+    STATION_KEEPING_KW, WASTEWATER_HOLD_L, WATER_STORE_CAP_L,
+};
 pub use proto::{
     format_unix_utc, respond_to_client, ClientMessage, CommunityTotals, CrewView, RoomView,
     ServerMessage, StockView, WorldDelta, WorldSnapshot,
 };
 pub use recipes::{recipe, Recipe, RecipeId, ENVIRONMENTAL_SINK, ENVIRONMENTAL_SOURCE};
-pub use support::{EngineSet, SupportPlant, HYDRO_CYCLE_DAYS, LNG_ENDOWMENT_KG};
+pub use support::{CropStress, EngineSet, SupportPlant, HYDRO_CYCLE_DAYS, LNG_ENDOWMENT_KG};
 pub use world::{
     allocate_power, on_shift, CrewMember, Crop, Deck, Door, DoorClass, Job, MemoryStore,
     PowerReport, Room, Station, Stock, World, STEP_SECONDS, WALK_METRES_PER_SECOND,

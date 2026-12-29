@@ -3,7 +3,7 @@
 use anyhow::Context;
 use serde::Serialize;
 use serde_json::Value;
-use sim::{Department, World, HYDRO_CYCLE_DAYS};
+use sim::{florida_civil_day, scarcity_mj, Department, World, HYDRO_CYCLE_DAYS};
 use sqlx::{PgPool, Postgres, Transaction};
 
 const CREW_CREDIT_LIMIT_MJ: &str = "500";
@@ -231,6 +231,195 @@ async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow
 
     post_opening_inventory(tx, world, ship_id).await?;
     Ok(())
+}
+
+/// Revalue live stocks at scarcity MJ prices and post closed-day LNG burn once.
+/// Mutual-credit wallets stay untouched: department credit lines cannot carry a full payroll.
+/// Returns true when the unposted burn should be cleared: a journal was written, or that
+/// burn already posted earlier the same Florida day and the saved world still holds it.
+pub async fn post_process_flows(pool: &PgPool, world: &World) -> anyhow::Result<bool> {
+    let books: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+        .fetch_optional(pool)
+        .await?;
+    if books.is_none_or(|(count,)| count == 0) {
+        return Ok(false);
+    }
+    let last_posted: (Option<i64>,) =
+        sqlx::query_as("SELECT last_posted_unix FROM midgard.books WHERE id = 1")
+            .fetch_one(pool)
+            .await?;
+    if last_posted.0 == Some(world.last_tick_unix) {
+        // This minute already posted. A leftover unposted burn means the journal
+        // committed and the later world save did not clear it.
+        if world.support.lng_burn_unposted_kg > 1e-9 {
+            let mut tx = pool.begin().await?;
+            clear_unposted_lng_burn(&mut tx).await?;
+            tx.commit().await?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+
+    let mut tx = pool.begin().await?;
+    let ship_id: (i32,) = sqlx::query_as("SELECT id FROM midgard.party WHERE kind = 'ship'")
+        .fetch_one(&mut *tx)
+        .await?;
+    revalue_inventory(&mut tx, world).await?;
+    let posted_energy = post_energy_burn(&mut tx, world, ship_id.0, last_posted.0).await?;
+    let clear_unposted = posted_energy || already_posted_unposted_burn(world, last_posted.0);
+    if clear_unposted {
+        clear_unposted_lng_burn(&mut tx).await?;
+    }
+    sqlx::query(
+        "UPDATE midgard.books
+         SET last_posted_unix = $1, updated_at = NOW()
+         WHERE id = 1",
+    )
+    .bind(world.last_tick_unix)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(clear_unposted)
+}
+
+/// A crash after the journal commit can leave the saved world holding a burn
+/// that already posted. Later minutes of the same Florida day clear that
+/// remainder so the next midnight cannot add a new day onto kilograms already
+/// journaled.
+fn already_posted_unposted_burn(world: &World, last_posted_unix: Option<i64>) -> bool {
+    world.support.lng_burn_unposted_kg > 1e-9
+        && last_posted_unix
+            .is_some_and(|unix| florida_civil_day(unix) == florida_civil_day(world.last_tick_unix))
+}
+
+async fn clear_unposted_lng_burn(tx: &mut Transaction<'_, Postgres>) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE world_meta
+         SET support_json = jsonb_set(
+                COALESCE(NULLIF(support_json, ''), '{}')::jsonb,
+                '{lng_burn_unposted_kg}',
+                '0'::jsonb
+             )::text,
+             updated_at = NOW()
+         WHERE id = 1",
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn revalue_inventory(
+    tx: &mut Transaction<'_, Postgres>,
+    world: &World,
+) -> anyhow::Result<()> {
+    let scarcity = world.support.scarcity_index.max(1.0);
+    sqlx::query("DELETE FROM midgard.inventory_balance")
+        .execute(&mut **tx)
+        .await?;
+    for stock in &world.stocks {
+        if stock.qty <= 0.0 {
+            continue;
+        }
+        let good = enum_str(&stock.good);
+        let price: Option<(String,)> =
+            sqlx::query_as("SELECT mj_per_unit::text FROM midgard.price WHERE good = $1")
+                .bind(&good)
+                .fetch_optional(&mut **tx)
+                .await?;
+        let Some((price,)) = price else {
+            continue;
+        };
+        let catalog = price.parse::<f64>().unwrap_or(0.0);
+        let valued = ((stock.qty * catalog * scarcity) * 1_000_000.0).round() / 1_000_000.0;
+        sqlx::query(
+            "INSERT INTO midgard.inventory_balance (room_id, good, qty, valued_mj, updated_at_unix)
+             VALUES ($1, $2, $3, $4::numeric, $5)
+             ON CONFLICT (room_id, good) DO UPDATE
+               SET qty = EXCLUDED.qty,
+                   valued_mj = EXCLUDED.valued_mj,
+                   updated_at_unix = EXCLUDED.updated_at_unix",
+        )
+        .bind(stock.room_id as i32)
+        .bind(&good)
+        .bind(stock.qty)
+        .bind(format!("{valued:.6}"))
+        .bind(world.last_tick_unix)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn post_energy_burn(
+    tx: &mut Transaction<'_, Postgres>,
+    world: &World,
+    ship_id: i32,
+    last_posted_unix: Option<i64>,
+) -> anyhow::Result<bool> {
+    let today = florida_civil_day(world.last_tick_unix);
+    if last_posted_unix.is_some_and(|unix| florida_civil_day(unix) == today) {
+        return Ok(false);
+    }
+    let burned = if world.support.lng_burn_unposted_kg > 1e-9 {
+        world.support.lng_burn_unposted_kg
+    } else {
+        world.support.lng_burned_yesterday_kg
+    };
+    if burned <= 1e-9 {
+        return Ok(false);
+    }
+    let mj = ((burned * scarcity_mj(sim::Good::LngKg, world.support.scarcity_index.max(1.0)))
+        * 1_000_000.0)
+        .round()
+        / 1_000_000.0;
+    if mj <= 0.0 {
+        return Ok(false);
+    }
+    // Opening inventory capitalized every stock, including LNG, in 1200.
+    let inventory_id = account_id(tx, ship_id, "1200").await?;
+    let energy_id = account_id(tx, ship_id, "5300").await?;
+    let journal_id: (i64,) = sqlx::query_as(
+        "INSERT INTO midgard.journal (posted_at_unix, kind, memo, source_kind)
+         VALUES ($1, 'energy', $2, 'world')
+         RETURNING id",
+    )
+    .bind(world.last_tick_unix)
+    .bind(format!(
+        "LNG burn {burned:.3} kg at scarcity {:.3}; labor {:.2} h",
+        world.support.scarcity_index.max(1.0),
+        world.support.labor_hours_yesterday
+    ))
+    .fetch_one(&mut **tx)
+    .await?;
+    insert_line(
+        tx,
+        JournalLineDraft {
+            journal_id: journal_id.0,
+            account_id: energy_id,
+            debit_mj: Some(mj),
+            credit_mj: None,
+            qty: Some(burned),
+            good: Some("lng_kg"),
+            room_id: None,
+            memo: "hotel LNG burn",
+        },
+    )
+    .await?;
+    insert_line(
+        tx,
+        JournalLineDraft {
+            journal_id: journal_id.0,
+            account_id: inventory_id,
+            debit_mj: None,
+            credit_mj: Some(mj),
+            qty: Some(burned),
+            good: Some("lng_kg"),
+            room_id: None,
+            memo: "inventory LNG",
+        },
+    )
+    .await?;
+    Ok(true)
 }
 
 async fn post_opening_inventory(
