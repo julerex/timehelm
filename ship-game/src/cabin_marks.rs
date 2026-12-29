@@ -218,7 +218,12 @@ pub fn bulkhead_mesh(rooms: &[&RoomView]) -> Option<Mesh> {
     let cabins: Vec<_> = rooms
         .iter()
         .copied()
-        .filter(|room| matches!(room.kind, RoomKind::Berth | RoomKind::Head))
+        .filter(|room| {
+            matches!(
+                room.kind,
+                RoomKind::Berth | RoomKind::Head | RoomKind::Infirmary
+            )
+        })
         .collect();
     for (index, room) in cabins.iter().enumerate() {
         let left = bounds(&room.polygon);
@@ -492,7 +497,9 @@ fn runner_rect(rect: [f32; 4]) -> Option<[f32; 4]> {
 }
 
 fn cabin_pair_is_gapped(a: &RoomView, b: &RoomView) -> bool {
-    let cabin = |room: &RoomView| room.kind == RoomKind::Berth || room.name == "Balcony";
+    let cabin = |room: &RoomView| {
+        matches!(room.kind, RoomKind::Berth | RoomKind::Infirmary) || room.name == "Balcony"
+    };
     if !(cabin(a) || cabin(b)) {
         return false;
     }

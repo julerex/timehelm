@@ -306,11 +306,26 @@ mod tests {
         assert!(locations
             .iter()
             .any(|location| location.label.starts_with("Aft stair - ")));
+        assert!(locations
+            .iter()
+            .any(|location| location.label == "Deck 3 Hospital"));
+        assert!(locations
+            .iter()
+            .any(|location| location.label.starts_with("Hospital - ")));
+        assert!(locations
+            .iter()
+            .any(|location| location.name == "Emergency Centre"));
+        assert!(locations.iter().any(|location| location.name == "MRI"));
 
         let decks = suggest_locations(&locations, "central park");
         assert!(decks
             .iter()
             .any(|location| location.label == "Deck 8 Central Park"));
+
+        let hospital = suggest_locations(&locations, "hospital");
+        assert!(hospital
+            .iter()
+            .any(|location| location.label == "Deck 3 Hospital" || location.name == "Hospital"));
 
         let bridge = suggest_locations(&locations, "bridge");
         assert_eq!(bridge[0].label, "Bridge - Deck 12 Bridge");

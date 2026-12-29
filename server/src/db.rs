@@ -981,6 +981,7 @@ pub async fn bootstrap_world(pool: &PgPool) -> anyhow::Result<World> {
     }
     save_world(pool, &world).await?;
     crate::midgard::ensure_seeded(pool, &world).await?;
+    crate::midgard::sync_world(pool, &world).await?;
     match crate::midgard::post_process_flows(pool, &world).await {
         Ok(true) => {
             world.clear_posted_lng_burn();
@@ -1020,6 +1021,18 @@ fn saved_layout_matches(world: &World) -> bool {
             .rooms
             .iter()
             .any(|room| room.deck == 4 && room.name == "Casino Royale")
+        && world
+            .rooms
+            .iter()
+            .any(|room| room.deck == 3 && room.name == "Emergency Centre")
+        && world.rooms.iter().any(|room| {
+            room.deck == 4
+                && room.name == "Corridor"
+                && room
+                    .polygon
+                    .iter()
+                    .any(|point| (point[0] - 148.0).abs() < 0.2 && (point[1] - 26.0).abs() < 0.2)
+        })
         && world.rooms.iter().any(|room| {
             room.deck == 9
                 && room.kind == sim::RoomKind::Head

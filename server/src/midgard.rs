@@ -35,6 +35,265 @@ pub async fn ensure_seeded(pool: &PgPool, world: &World) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Keep Midgard locations, inventory rooms, and crew berths aligned with the live ship.
+/// A layout change regenerates rooms; the books stay, and this rewrite follows the new ids.
+pub async fn sync_world(pool: &PgPool, world: &World) -> anyhow::Result<()> {
+    let seeded: Option<(i64,)> = sqlx::query_as("SELECT COUNT(*) FROM midgard.party")
+        .fetch_optional(pool)
+        .await
+        .context("read midgard.party")?;
+    if seeded.is_none_or(|(count,)| count <= 0) {
+        return Ok(());
+    }
+
+    let mut tx = pool.begin().await?;
+    for room in &world.rooms {
+        sqlx::query(
+            "INSERT INTO midgard.location (room_id, kind, name, deck)
+             VALUES ($1, $2, $3, $4)
+             ON CONFLICT (room_id) DO UPDATE
+               SET kind = EXCLUDED.kind,
+                   name = EXCLUDED.name,
+                   deck = EXCLUDED.deck",
+        )
+        .bind(room.id as i32)
+        .bind(enum_str(&room.kind))
+        .bind(&room.name)
+        .bind(i16::from(room.deck))
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    let live_ids: Vec<i32> = world.rooms.iter().map(|room| room.id as i32).collect();
+    sqlx::query("DELETE FROM midgard.inventory_balance WHERE NOT (room_id = ANY($1))")
+        .bind(&live_ids)
+        .execute(&mut *tx)
+        .await?;
+    sync_plots(&mut tx, world).await?;
+    sqlx::query(
+        "UPDATE midgard.shipment
+         SET from_room_id = NULL
+         WHERE from_room_id IS NOT NULL AND NOT (from_room_id = ANY($1))",
+    )
+    .bind(&live_ids)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE midgard.shipment
+         SET to_room_id = NULL
+         WHERE to_room_id IS NOT NULL AND NOT (to_room_id = ANY($1))",
+    )
+    .bind(&live_ids)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("DELETE FROM midgard.location WHERE NOT (room_id = ANY($1))")
+        .bind(&live_ids)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query("DELETE FROM midgard.inventory_balance")
+        .execute(&mut *tx)
+        .await?;
+    for stock in &world.stocks {
+        if stock.qty <= 0.0 {
+            continue;
+        }
+        let good = enum_str(&stock.good);
+        let price: Option<(String,)> =
+            sqlx::query_as("SELECT mj_per_unit::text FROM midgard.price WHERE good = $1")
+                .bind(&good)
+                .fetch_optional(&mut *tx)
+                .await?;
+        let Some((price,)) = price else {
+            continue;
+        };
+        let mj_per_unit: f64 = price.parse().unwrap_or(0.0);
+        let valued = ((stock.qty * mj_per_unit) * 1_000_000.0).round() / 1_000_000.0;
+        sqlx::query(
+            "INSERT INTO midgard.inventory_balance (room_id, good, qty, valued_mj, updated_at_unix)
+             VALUES ($1, $2, $3, $4::numeric, $5)",
+        )
+        .bind(stock.room_id as i32)
+        .bind(&good)
+        .bind(stock.qty)
+        .bind(format!("{valued:.6}"))
+        .bind(world.last_tick_unix)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    for crew in &world.crew {
+        sqlx::query(
+            "UPDATE midgard.relationship
+             SET room_id = $1, station_id = $2
+             WHERE kind = 'employed_by'
+               AND from_party_id = (SELECT id FROM midgard.party WHERE crew_id = $3)",
+        )
+        .bind(crew.room_id as i32)
+        .bind(crew.station_id.map(|id| id as i32))
+        .bind(crew.id as i32)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE midgard.relationship
+             SET room_id = $1
+             WHERE kind = 'berthed_in'
+               AND from_party_id = (SELECT id FROM midgard.party WHERE crew_id = $2)",
+        )
+        .bind(crew.berth_id as i32)
+        .bind(crew.id as i32)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Hydro plots keep their cycles, but the room ids follow the live Central Park beds.
+async fn sync_plots(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow::Result<()> {
+    let hydro_id: Option<(i32,)> = sqlx::query_as(
+        "SELECT id FROM midgard.party WHERE kind = 'department' AND department = 'hydroponics'",
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some((hydro_id,)) = hydro_id else {
+        return Ok(());
+    };
+
+    let existing: Vec<(i32, f64, Option<i32>)> = sqlx::query_as(
+        "SELECT room_id, area_m2, steward_party_id FROM midgard.plot ORDER BY room_id",
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+
+    for (index, (room_id, area_m2, steward)) in existing.iter().enumerate() {
+        let temp_id = -1 - index as i32;
+        sqlx::query(
+            "INSERT INTO midgard.location (room_id, kind, name, deck)
+             VALUES ($1, 'hydroponics', 'Central Park', 8)",
+        )
+        .bind(temp_id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO midgard.plot (room_id, area_m2, steward_party_id)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(temp_id)
+        .bind(area_m2)
+        .bind(steward)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("UPDATE midgard.crop_cycle SET room_id = $1 WHERE room_id = $2")
+            .bind(temp_id)
+            .bind(room_id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM midgard.plot WHERE room_id = $1")
+            .bind(room_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+
+    let live: Vec<(i32, f64, f64)> = world
+        .crops
+        .iter()
+        .map(|crop| (crop.room_id as i32, crop.area_m2, crop.progress_days))
+        .collect();
+    let temps: Vec<(i32,)> =
+        sqlx::query_as("SELECT room_id FROM midgard.plot WHERE room_id < 0 ORDER BY room_id DESC")
+            .fetch_all(&mut **tx)
+            .await?;
+
+    for (index, (room_id, area_m2, progress_days)) in live.iter().enumerate() {
+        if let Some((temp_id,)) = temps.get(index) {
+            sqlx::query(
+                "INSERT INTO midgard.plot (room_id, area_m2, steward_party_id)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(room_id)
+            .bind(area_m2)
+            .bind(hydro_id)
+            .execute(&mut **tx)
+            .await?;
+            sqlx::query("UPDATE midgard.crop_cycle SET room_id = $1 WHERE room_id = $2")
+                .bind(room_id)
+                .bind(temp_id)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query("DELETE FROM midgard.plot WHERE room_id = $1")
+                .bind(temp_id)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query("DELETE FROM midgard.location WHERE room_id = $1")
+                .bind(temp_id)
+                .execute(&mut **tx)
+                .await?;
+            sqlx::query(
+                "UPDATE midgard.crop_cycle
+                 SET progress_days = $1, status = $2
+                 WHERE room_id = $3 AND harvested_at_unix IS NULL",
+            )
+            .bind(progress_days)
+            .bind(crop_cycle_status(*progress_days))
+            .bind(room_id)
+            .execute(&mut **tx)
+            .await?;
+        } else {
+            sqlx::query(
+                "INSERT INTO midgard.plot (room_id, area_m2, steward_party_id)
+                 VALUES ($1, $2, $3)",
+            )
+            .bind(room_id)
+            .bind(area_m2)
+            .bind(hydro_id)
+            .execute(&mut **tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO midgard.crop_cycle (room_id, started_at_unix, progress_days, status)
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(room_id)
+            .bind(world.last_tick_unix)
+            .bind(progress_days)
+            .bind(crop_cycle_status(*progress_days))
+            .execute(&mut **tx)
+            .await?;
+        }
+    }
+
+    for (temp_id,) in temps.iter().skip(live.len()) {
+        sqlx::query(
+            "DELETE FROM midgard.field_input
+             WHERE cycle_id IN (SELECT id FROM midgard.crop_cycle WHERE room_id = $1)",
+        )
+        .bind(temp_id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "DELETE FROM midgard.harvest
+             WHERE cycle_id IN (SELECT id FROM midgard.crop_cycle WHERE room_id = $1)",
+        )
+        .bind(temp_id)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("DELETE FROM midgard.crop_cycle WHERE room_id = $1")
+            .bind(temp_id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM midgard.plot WHERE room_id = $1")
+            .bind(temp_id)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM midgard.location WHERE room_id = $1")
+            .bind(temp_id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
 async fn seed_books(tx: &mut Transaction<'_, Postgres>, world: &World) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE midgard.books
@@ -844,5 +1103,95 @@ mod tests {
             .await
             .expect("party count after");
         assert_eq!(parties_after, parties_before);
+    }
+
+    #[tokio::test]
+    async fn sync_world_remaps_hydro_plots_onto_live_rooms() {
+        dotenv::dotenv().ok();
+        let Ok(database_url) = std::env::var("DATABASE_URL") else {
+            return;
+        };
+        let pool = create_pool(&database_url).await.expect("pool");
+        migrate(&pool).await.expect("migrate");
+        crate::midgard::ensure_seeded(
+            &pool,
+            &World::generate(WORLD_SEED, 1_700_000_000).expect("world"),
+        )
+        .await
+        .expect("seed");
+
+        let world = World::generate(WORLD_SEED, 1_700_000_000).expect("world");
+        let live_ids: Vec<i32> = world.crops.iter().map(|crop| crop.room_id as i32).collect();
+        assert!(!live_ids.is_empty());
+
+        let stale_id = world.rooms.last().expect("room").id as i32 + 50;
+        sqlx::query(
+            "INSERT INTO midgard.location (room_id, kind, name, deck)
+             VALUES ($1, 'hydroponics', 'Central Park', 8)
+             ON CONFLICT (room_id) DO NOTHING",
+        )
+        .bind(stale_id)
+        .execute(&pool)
+        .await
+        .expect("stale location");
+        let first_plot: (i32, f64, Option<i32>) = sqlx::query_as(
+            "SELECT room_id, area_m2, steward_party_id FROM midgard.plot ORDER BY room_id LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .expect("plot");
+        sqlx::query(
+            "INSERT INTO midgard.plot (room_id, area_m2, steward_party_id)
+             VALUES ($1, $2, $3)",
+        )
+        .bind(stale_id)
+        .bind(first_plot.1)
+        .bind(first_plot.2)
+        .execute(&pool)
+        .await
+        .expect("stale plot");
+        sqlx::query("UPDATE midgard.crop_cycle SET room_id = $1 WHERE room_id = $2")
+            .bind(stale_id)
+            .bind(first_plot.0)
+            .execute(&pool)
+            .await
+            .expect("move cycle");
+        sqlx::query("DELETE FROM midgard.plot WHERE room_id = $1")
+            .bind(first_plot.0)
+            .execute(&pool)
+            .await
+            .expect("drop old plot");
+
+        crate::midgard::sync_world(&pool, &world)
+            .await
+            .expect("sync");
+
+        let plots: Vec<(i32,)> =
+            sqlx::query_as("SELECT room_id FROM midgard.plot ORDER BY room_id")
+                .fetch_all(&pool)
+                .await
+                .expect("plots");
+        let plot_ids: Vec<i32> = plots.into_iter().map(|(id,)| id).collect();
+        let mut expected = live_ids.clone();
+        expected.sort_unstable();
+        assert_eq!(plot_ids, expected);
+
+        let stale_left: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM midgard.location WHERE room_id = $1")
+                .bind(stale_id)
+                .fetch_one(&pool)
+                .await
+                .expect("stale location count");
+        assert_eq!(stale_left.0, 0);
+
+        let hydro_names: Vec<(String,)> = sqlx::query_as(
+            "SELECT l.name FROM midgard.plot p
+             JOIN midgard.location l ON l.room_id = p.room_id
+             ORDER BY p.room_id",
+        )
+        .fetch_all(&pool)
+        .await
+        .expect("plot names");
+        assert!(hydro_names.iter().all(|(name,)| name == "Central Park"));
     }
 }

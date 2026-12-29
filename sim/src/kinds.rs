@@ -32,6 +32,10 @@ pub enum RoomKind {
     MetalStore,
     Clinic,
     Infirmary,
+    Emergency,
+    OperatingTheatre,
+    Pathology,
+    Radiography,
     Engineering,
     Electrical,
     FuelStore,
@@ -39,7 +43,7 @@ pub enum RoomKind {
 }
 
 impl RoomKind {
-    pub const ALL: [RoomKind; 28] = [
+    pub const ALL: [RoomKind; 32] = [
         RoomKind::Corridor,
         RoomKind::Stair,
         RoomKind::Berth,
@@ -64,6 +68,10 @@ impl RoomKind {
         RoomKind::MetalStore,
         RoomKind::Clinic,
         RoomKind::Infirmary,
+        RoomKind::Emergency,
+        RoomKind::OperatingTheatre,
+        RoomKind::Pathology,
+        RoomKind::Radiography,
         RoomKind::Engineering,
         RoomKind::Electrical,
         RoomKind::FuelStore,
@@ -96,6 +104,10 @@ impl RoomKind {
             RoomKind::MetalStore => "Metal store",
             RoomKind::Clinic => "Clinic",
             RoomKind::Infirmary => "Infirmary",
+            RoomKind::Emergency => "Emergency centre",
+            RoomKind::OperatingTheatre => "Operating theatre",
+            RoomKind::Pathology => "Pathology lab",
+            RoomKind::Radiography => "Radiography",
             RoomKind::Engineering => "Engineering",
             RoomKind::Electrical => "Electrical",
             RoomKind::FuelStore => "Fuel store",
@@ -130,11 +142,20 @@ impl RoomKind {
             RoomKind::MetalStore => [0.42, 0.44, 0.48, 1.0],
             RoomKind::Clinic => [0.82, 0.88, 0.90, 1.0],
             RoomKind::Infirmary => [0.75, 0.82, 0.84, 1.0],
+            RoomKind::Emergency => [0.86, 0.28, 0.28, 1.0],
+            RoomKind::OperatingTheatre => [0.55, 0.78, 0.72, 1.0],
+            RoomKind::Pathology => [0.70, 0.62, 0.82, 1.0],
+            RoomKind::Radiography => [0.58, 0.70, 0.86, 1.0],
             RoomKind::Engineering => [0.58, 0.32, 0.28, 1.0],
             RoomKind::Electrical => [0.78, 0.72, 0.32, 1.0],
             RoomKind::FuelStore => [0.32, 0.30, 0.28, 1.0],
             RoomKind::Bridge => [0.28, 0.40, 0.58, 1.0],
         }
+    }
+
+    /// Rooms that treat a living patient when a medic is present.
+    pub fn treats_patients(self) -> bool {
+        matches!(self, RoomKind::Clinic | RoomKind::Emergency)
     }
 }
 

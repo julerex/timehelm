@@ -4,7 +4,7 @@
 //! deck-by-deck guides) place the neighborhoods like this. X is aft→fore.
 //!
 //! Decks 0–1 are below the guest plans: the gas generator hall, then workshops and waste.
-//! Deck 2 is the gangway. Decks 3–4 are dining aft with cabins outboard.
+//! Deck 2 is the gangway. Deck 3 is the hospital. Deck 4 is dining aft with cabins outboard.
 //! Decks 5–6 are the Royal Promenade and have no staterooms. Deck 7 is
 //! Surfside aft. Deck 8 is Central Park. Decks 9–12 and 14 are cabin decks
 //! open over the park; the bridge and spa are forward. There is no deck 13.
@@ -38,7 +38,7 @@ pub const DECK_NAMES: [&str; DECK_COUNT] = [
     "Machinery",
     "Utility",
     "Deck 2 Gangway",
-    "Deck 3 Dining",
+    "Deck 3 Hospital",
     "Deck 4 Casino",
     "Deck 5 Promenade",
     "Deck 6 Promenade",
@@ -480,8 +480,8 @@ fn place_program(drafts: &mut Vec<Draft>, deck: u8) -> Result<(), String> {
         0 => machinery(drafts),
         1 => utility(drafts),
         2 => stores(drafts),
-        3 => dining_deck(drafts, true),
-        4 => dining_deck(drafts, false),
+        3 => hospital_deck(drafts),
+        4 => dining_deck(drafts),
         5 => promenade(drafts, false),
         6 => promenade(drafts, true),
         7 => surfside(drafts),
@@ -769,8 +769,8 @@ fn stores(drafts: &mut Vec<Draft>) -> Result<(), String> {
     )
 }
 
-fn dining_deck(drafts: &mut Vec<Draft>, lower: bool) -> Result<(), String> {
-    let deck = if lower { 3 } else { 4 };
+fn dining_deck(drafts: &mut Vec<Draft>) -> Result<(), String> {
+    let deck = 4;
     must(
         drafts,
         room(
@@ -783,61 +783,241 @@ fn dining_deck(drafts: &mut Vec<Draft>, lower: bool) -> Result<(), String> {
             PORT_HALL_Y0,
         ),
     )?;
-    if lower {
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Galley,
+            "Galley",
+            90.0,
+            STBD_HALL_Y1,
+            148.0,
+            26.0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Bakery,
+            "Bakery",
+            90.0,
+            36.0,
+            148.0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Corridor,
+            "Casino Royale",
+            148.0,
+            18.0,
+            220.0,
+            47.0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Corridor,
+            "Music Hall",
+            222.0,
+            18.0,
+            258.0,
+            47.0,
+        ),
+    )?;
+    // Casino and Music Hall cover the spine from x 148, so the usual midship
+    // corridor is rejected. Keep a walkable strip between the galley and bakery.
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Corridor,
+            "Corridor",
+            118.0,
+            SPINE_Y0,
+            148.0,
+            SPINE_Y1,
+        ),
+    )?;
+    forward_block(drafts, deck, RoomKind::Corridor, "Royal Theater")?;
+    Ok(())
+}
+
+/// Icon deck 3 is the ship hospital. Guest dining, the galley, the bakery, and
+/// Music Hall moved to deck 4 so this plate can hold the wards and theatres.
+fn hospital_deck(drafts: &mut Vec<Draft>) -> Result<(), String> {
+    let deck = 3;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Emergency,
+            "Emergency Centre",
+            36.0,
+            STBD_HALL_Y1,
+            AFT_X0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    for (name, x0, x1) in [
+        ("Operating theatre 1", 90.0, 108.0),
+        ("Operating theatre 2", 110.0, 128.0),
+        ("Operating theatre 3", 130.0, 148.0),
+    ] {
         must(
             drafts,
             room(
                 deck,
-                RoomKind::Galley,
-                "Galley",
-                90.0,
+                RoomKind::OperatingTheatre,
+                name,
+                x0,
                 STBD_HALL_Y1,
-                148.0,
+                x1,
                 26.0,
             ),
         )?;
+    }
+    for (name, x0, x1) in [
+        ("X-ray", 156.0, 176.0),
+        ("Ultrasound", 178.0, 198.0),
+        ("MRI", 200.0, 220.0),
+        ("CT", 222.0, 242.0),
+    ] {
         must(
             drafts,
             room(
                 deck,
-                RoomKind::Bakery,
-                "Bakery",
-                90.0,
-                36.0,
-                148.0,
-                PORT_HALL_Y0,
-            ),
-        )?;
-        must(
-            drafts,
-            room(
-                deck,
-                RoomKind::Clinic,
-                "Medical Center",
-                160.0,
+                RoomKind::Radiography,
+                name,
+                x0,
                 STBD_HALL_Y1,
-                214.0,
+                x1,
                 26.0,
             ),
         )?;
-        must(
+    }
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::OperatingTheatre,
+            "Operating theatre 4",
+            90.0,
+            36.0,
+            118.0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::OperatingTheatre,
+            "Operating theatre 5",
+            120.0,
+            36.0,
+            148.0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Pathology,
+            "Pathology lab",
+            156.0,
+            36.0,
+            188.0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Clinic,
+            "Medical Center",
+            190.0,
+            36.0,
+            230.0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    must(
+        drafts,
+        room(
+            deck,
+            RoomKind::Clinic,
+            "Hospital",
+            232.0,
+            36.0,
+            252.0,
+            PORT_HALL_Y0,
+        ),
+    )?;
+    forward_block(drafts, deck, RoomKind::Clinic, "Hospital reception")?;
+    Ok(())
+}
+
+/// Twenty wards of five beds. The outboard cabin bands hold the 100 hospital beds.
+fn hospital_wards(drafts: &mut Vec<Draft>, deck: u8) {
+    const WARD_W: f32 = 12.0;
+    const STARBOARD: [&str; 10] = [
+        "Ward 1", "Ward 2", "Ward 3", "Ward 4", "Ward 5", "Ward 6", "Ward 7", "Ward 8", "Ward 9",
+        "Ward 10",
+    ];
+    const PORT: [&str; 10] = [
+        "Ward 11", "Ward 12", "Ward 13", "Ward 14", "Ward 15", "Ward 16", "Ward 17", "Ward 18",
+        "Ward 19", "Ward 20",
+    ];
+    place_ward_row(drafts, deck, true, &STARBOARD, WARD_W);
+    place_ward_row(drafts, deck, false, &PORT, WARD_W);
+}
+
+fn place_ward_row(
+    drafts: &mut Vec<Draft>,
+    deck: u8,
+    starboard: bool,
+    names: &[&'static str],
+    width: f32,
+) {
+    let (y0, y1) = if starboard {
+        (STBD_CABIN_Y1 - OCEANVIEW_DEPTH_M, STBD_CABIN_Y1)
+    } else {
+        (PORT_CABIN_Y0, PORT_CABIN_Y0 + OCEANVIEW_DEPTH_M)
+    };
+    let mut placed = 0usize;
+    let mut x = 40.0;
+    while placed < names.len() && x + width <= 289.2 {
+        if overlaps_head(x, x + width) || in_core(x, x + width) {
+            x += CABIN_W + CABIN_GAP;
+            continue;
+        }
+        if try_add(
             drafts,
             room(
                 deck,
                 RoomKind::Infirmary,
-                "Infirmary",
-                160.0,
-                36.0,
-                214.0,
-                PORT_HALL_Y0,
+                names[placed],
+                x,
+                y0,
+                x + width,
+                y1,
             ),
-        )?;
-        forward_block(drafts, deck, RoomKind::Corridor, "Music Hall")?;
-    } else {
-        wide_public(drafts, deck, "Casino Royale", AFT_X1, FWD_X0)?;
-        forward_block(drafts, deck, RoomKind::Corridor, "Royal Theater")?;
+        ) {
+            placed += 1;
+            x += width + CABIN_GAP;
+        } else {
+            x += CABIN_W + CABIN_GAP;
+        }
     }
-    Ok(())
 }
 
 fn promenade(drafts: &mut Vec<Draft>, upper: bool) -> Result<(), String> {
@@ -1255,19 +1435,6 @@ fn pearl_frame(
     Ok(())
 }
 
-fn wide_public(
-    drafts: &mut Vec<Draft>,
-    deck: u8,
-    name: &'static str,
-    x0: f32,
-    x1: f32,
-) -> Result<(), String> {
-    must(
-        drafts,
-        room(deck, RoomKind::Corridor, name, x0, 18.0, x1, 47.0),
-    )
-}
-
 fn forward_block(
     drafts: &mut Vec<Draft>,
     deck: u8,
@@ -1298,8 +1465,7 @@ fn place_cabins(drafts: &mut Vec<Draft>, deck: u8) {
         // The published counts are 143 and 112.
         3 => {
             place_heads(drafts, deck);
-            oceanview_row(drafts, deck, 40.0, 289.2, true);
-            oceanview_row(drafts, deck, 40.0, 289.2, false);
+            hospital_wards(drafts, deck);
         }
         4 => {
             place_heads(drafts, deck);
@@ -1882,7 +2048,7 @@ fn split_on_cuts(draft: Draft) -> Vec<Draft> {
 }
 
 fn rooms_may_door(a: &Draft, b: &Draft) -> bool {
-    let private = |kind| matches!(kind, RoomKind::Berth | RoomKind::Head);
+    let private = |kind| matches!(kind, RoomKind::Berth | RoomKind::Head | RoomKind::Infirmary);
     if private(a.kind) && private(b.kind) {
         return false;
     }
@@ -1901,7 +2067,9 @@ fn rooms_share_door(a: &Draft, b: &Draft) -> bool {
     if !shares_edge(a, b) {
         return false;
     }
-    let cabin = |draft: &Draft| draft.kind == RoomKind::Berth || draft.name == "Balcony";
+    let cabin = |draft: &Draft| {
+        matches!(draft.kind, RoomKind::Berth | RoomKind::Infirmary) || draft.name == "Balcony"
+    };
     if cabin(a) || cabin(b) {
         rect_gap(a, b) <= 0.05
     } else {
@@ -1971,7 +2139,10 @@ fn wants_station(kind: RoomKind) -> bool {
             | RoomKind::Restaurant
             | RoomKind::Mess
             | RoomKind::Clinic
-            | RoomKind::Infirmary
+            | RoomKind::Emergency
+            | RoomKind::OperatingTheatre
+            | RoomKind::Pathology
+            | RoomKind::Radiography
             | RoomKind::Carpentry
             | RoomKind::Sewing
             | RoomKind::Metalwork
@@ -2002,6 +2173,10 @@ fn default_recipe(kind: RoomKind, index: usize) -> Option<RecipeId> {
         | RoomKind::Mess
         | RoomKind::Clinic
         | RoomKind::Infirmary
+        | RoomKind::Emergency
+        | RoomKind::OperatingTheatre
+        | RoomKind::Pathology
+        | RoomKind::Radiography
         | RoomKind::Bridge
         | RoomKind::Corridor
         | RoomKind::Stair
@@ -2048,12 +2223,52 @@ mod tests {
                 .iter()
                 .find(|room| room.deck == deck && room.name == name)
         };
-        let dining = named("Main Dining Room", 3).expect("aft dining");
+        let dining = named("Main Dining Room", 4).expect("aft dining");
         assert!(centroid(dining).0 < 80.0);
+        assert!(named("Emergency Centre", 3).is_some());
         assert!(named("Medical Center", 3).is_some());
-        assert!(named("Music Hall", 3).is_some());
+        assert!(named("Hospital", 3).is_some());
+        assert!(named("Pathology lab", 3).is_some());
+        assert!(named("MRI", 3).is_some());
+        assert_eq!(
+            built
+                .rooms
+                .iter()
+                .filter(|room| room.deck == 3 && room.kind == RoomKind::OperatingTheatre)
+                .count(),
+            5
+        );
+        assert_eq!(
+            built
+                .rooms
+                .iter()
+                .filter(|room| room.deck == 3 && room.kind == RoomKind::Infirmary)
+                .count(),
+            20
+        );
+        assert_eq!(
+            built
+                .rooms
+                .iter()
+                .filter(|room| room.deck == 3 && room.kind == RoomKind::Berth)
+                .count(),
+            0
+        );
+        assert!(named("Galley", 4).is_some());
+        assert!(named("Bakery", 4).is_some());
+        assert!(named("Music Hall", 4).is_some());
         assert!(named("Casino Royale", 4).is_some());
         assert!(named("Royal Theater", 4).is_some());
+        let dining_spine = built.rooms.iter().find(|room| {
+            room.deck == 4 && room.name == "Corridor" && {
+                let (x, y) = centroid(room);
+                (118.0..148.0).contains(&x) && (SPINE_Y0..SPINE_Y1).contains(&y)
+            }
+        });
+        assert!(
+            dining_spine.is_some(),
+            "deck 4 needs a corridor between the galley and bakery"
+        );
         assert!(named("Royal Promenade", 5).is_some());
         assert!(named("Royal Promenade", 6).is_some());
         assert!(named("Sorrento's", 5).is_some());
